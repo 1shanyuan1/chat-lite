@@ -1,28 +1,49 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, type CSSProperties } from 'react'
 import { useApp } from '@/chat/store'
 import { applyJsonPatch, readPointer } from '@/chat/variables'
 import {
   BRIDGE_OK_RESULT,
   BRIDGE_VAR_RESULT,
-  clampIframeHeight,
+  BRIDGE_ZOOM,
   injectBootstrap,
   parseBridgeMessage,
 } from '@/chat/card-bridge'
 import { executeStscript } from '@/chat/stscript'
 import { stscriptApiFromStore } from '@/chat/th-runtime'
+import { CardHeightContext } from '@/ui/CardFrame'
 
 /**
- * 面板卡消息的 iframe 渲染器（P4）。
+ * 面板卡的 iframe 主体（不含窗口/控件）。
  *
- * 默认 sandbox="allow-scripts"（不给 same-origin）：脚本碰不到应用的 DOM/存储/密钥，
- * 与主应用的通信只有 postMessage 一条窄通道（协议见 card-bridge.ts）。
- * 卡带酒馆助手全局脚本时开同源（sameOrigin，对齐酒馆的信任模型）：
- * 面板脚本由此能调主窗口的宿主函数（如 mxSubmitSetup）。
- * 高度由 iframe 里的引导脚本经 ResizeObserver 自报，宿主夹取后落高度。
+ * 窗口、宽度、高度、缩放都由 CardFrame 负责；这里只把页面放进 iframe，
+ * 并在字号变化时把值 postMessage 进去（documentElement zoom，文字重排）。
+ * 高度 100% 填满 CardFrame 的窗口，卡内自己滚。
  */
-export default function MessageIframe({ html, sameOrigin = false }: { html: string; sameOrigin?: boolean }) {
+export default function MessageIframe({
+  html,
+  sameOrigin = false,
+  frameHeight,
+}: {
+  html: string
+  sameOrigin?: boolean
+  frameHeight?: number
+}) {
   const frameRef = useRef<HTMLIFrameElement>(null)
-  const [height, setHeight] = useState(80)
+  const ctxHeight = useContext(CardHeightContext)
+  const cardHeight = frameHeight || ctxHeight
+  const config = useApp((s) => s.config)
+  const font = clamp(config.cardZoom?.font ?? 1, 0.25, 3)
+  const fontRef = useRef(font)
+  fontRef.current = font
+
+  const applyFont = () => {
+    frameRef.current?.contentWindow?.postMessage({ type: BRIDGE_ZOOM, font: fontRef.current }, '*')
+  }
+
+  useEffect(() => {
+    const timer = window.setTimeout(applyFont, 80)
+    return () => window.clearTimeout(timer)
+  }, [font, html])
 
   useEffect(() => {
     const handler = (event: MessageEvent) => {
@@ -37,7 +58,7 @@ export default function MessageIframe({ html, sameOrigin = false }: { html: stri
         frameRef.current?.contentWindow?.postMessage({ type, reqId, value: safeClone(value) }, '*')
       switch (command.type) {
         case 'cl-height':
-          setHeight(clampIframeHeight(command.height))
+          // 高度由 CardFrame 的窗口决定，这里不再自增高
           break
         case 'cl-send': {
           // 无会话时 send 自建并挂起始页预选的卡——开场面板可以"填完直接开始"
@@ -69,20 +90,31 @@ export default function MessageIframe({ html, sameOrigin = false }: { html: stri
     return () => window.removeEventListener('message', handler)
   }, [])
 
-  // srcDoc 变了（重渲染/切版本）就回到初始高度等引导脚本重报
-  useEffect(() => {
-    setHeight(80)
-  }, [html])
+  const frameStyle = {
+    width: '100%',
+    height: cardHeight ? `${cardHeight}px` : '100%',
+    border: 'none',
+    display: 'block',
+    background: 'transparent',
+    '--card-frame-h': cardHeight ? `${cardHeight}px` : '549px',
+  } as CSSProperties
 
   return (
     <iframe
       ref={frameRef}
+      className="card-body-frame"
       title="面板"
       sandbox={sameOrigin ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
       srcDoc={injectBootstrap(html)}
-      style={{ width: '100%', height, border: 'none', display: 'block', background: 'transparent' }}
+      onLoad={applyFont}
+      data-ch={String(cardHeight)}
+      style={frameStyle}
     />
   )
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value * 100) / 100))
 }
 
 /** postMessage 只传可结构化克隆的数据；undefined/带函数的对象一律安全化 */

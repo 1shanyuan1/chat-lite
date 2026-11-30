@@ -79,6 +79,14 @@ export default function ModePicker() {
   // 有开场白的卡：单卡时列出它的全部开场备选，多卡（群聊）时各用第一段
   const greetingDocs = isTavern ? pickedDocs.filter((d) => greetingsOf(d, userName).length > 0) : []
   const greetingChoices = greetingDocs.length === 1 ? greetingsOf(greetingDocs[0], userName) : []
+  // 带自定义面板/开场前端的卡，开场由卡自己负责，不需要「第 1 段 / 用这段」
+  const panelGreeting = greetingDocs.some(
+    (d) =>
+      /<MxUserSetupPanel\s*\/?>/i.test(d.firstMessage ?? '') ||
+      (d.regexScripts ?? []).some((r) =>
+        /群聊页面|<bts>|<!DOCTYPE|MxUserSetupPanel/i.test((r.find ?? '') + ' ' + (r.replace ?? ''))
+      )
+  )
   const pick = Math.min(pendingGreetingIndex, Math.max(greetingChoices.length - 1, 0))
 
   /**
@@ -329,6 +337,11 @@ export default function ModePicker() {
           )}
 
           {greetingDocs.length > 0 ? (
+            panelGreeting ? (
+              <div className="mt-4 rounded-xl bg-neutral-50 px-3 py-2 text-[10px] leading-relaxed text-neutral-500">
+                {greetingDocs.map((d) => d.name).join('、')} 的开场由卡片面板决定，不用选段落。
+              </div>
+            ) : (
             <div className="mt-4">
               <div className="mb-1.5 flex items-baseline justify-between">
                 <span className="text-xs text-neutral-500">开场白</span>
@@ -390,6 +403,7 @@ export default function ModePicker() {
                 开场白会跟着你的第一句话一起发出。
               </p>
             </div>
+            )
           ) : (
             /*
               没有开场白就没有「开始」按钮：空会话什么都不会发生。

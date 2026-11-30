@@ -207,3 +207,48 @@ export async function markdownToHtml(
   }
   return proc.run(source)
 }
+
+/**
+ * 一条消息里可能同时有正文和整页 HTML（卡正则把【群聊页面】替换成 <bts>…</html>）。
+ * iframe 只该拿页面本身：正文留在消息里；否则正文会占满窗口、把卡挤出视口，
+ * 还会和卡片自己的 100dvh 互相喂，把高度推到上限。
+ */
+export function splitCardDocument(html: string): { before: string; page: string } {
+  const bts = html.search(/<bts>/i)
+  let start = -1
+  if (bts >= 0) {
+    const doc = html.indexOf('<!DOCTYPE', bts)
+    const root = html.indexOf('<html', bts)
+    start = doc >= 0 && (root < 0 || doc < root) ? doc : root
+  } else {
+    const doc = html.search(/<!DOCTYPE\s+html/i)
+    const root = html.search(/<html[\s>]/i)
+    start = doc > 0 ? doc : root > 0 ? root : -1
+  }
+  if (start <= 0) return { before: '', page: html }
+  const before = html
+    .slice(0, start)
+    .replace(/```html\s*$/i, '')
+    .replace(/<bts>\s*$/i, '')
+    .trim()
+  let page = html.slice(start)
+  const end = page.lastIndexOf('</html>')
+  if (end >= 0) page = page.slice(0, end + 7)
+  if (!/<\/?html|<!doctype/i.test(page)) return { before: '', page: html }
+  return { before, page }
+}
+
+
+/**
+ * 卡正则有时只把单行 [发言] 换成一段 HTML，外面还留着模型写的 ```html 围栏。
+ * 卡消息里这类围栏不是「代码示例」，是没拼完的面板：拆掉围栏，让下面的
+ * cleanCardHtml / rehype-raw 按 HTML 渲染，而不是显示一屏源码。
+ */
+export function unwrapCardFence(html: string): string {
+  const unfenced = html.replace(/```(?:html)?[ \t]*\r?\n([\s\S]*?)\r?\n```/gi, (whole, body: string) => {
+    return /class="(?:message-block|log-entry|log-meta)|<div\b|<span\b|<p\b/i.test(body) ? body : whole
+  })
+  // 卡正则的替换串常带 4+ 空格缩进；Markdown 会把「缩进 + <div>」当成代码块。
+  // 只对以标签开头的行去缩进，正文里真正的缩进代码不受影响。
+  return unfenced.replace(/^[ \t]{4,}(?=<)/gm, '')
+}

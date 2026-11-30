@@ -14,6 +14,8 @@ export const BRIDGE_GETVAR = 'cl-getvar'
 export const BRIDGE_SETVAR = 'cl-setvar'
 export const BRIDGE_VAR_RESULT = 'cl-var-result'
 export const BRIDGE_OK_RESULT = 'cl-ok-result'
+/** 宿主 → 面板：改卡内字号（documentElement zoom，改的是排版宽度不是画布） */
+export const BRIDGE_ZOOM = 'cl-zoom'
 
 export interface BridgeHeight {
   type: typeof BRIDGE_HEIGHT
@@ -74,6 +76,11 @@ export const clampIframeHeight = (height: number): number => Math.min(Math.max(M
  * 必须跑在卡脚本之前（卡脚本可能在解析时就调 getvar）。
  */
 export const BRIDGE_BOOTSTRAP = `<script>(function(){
+try{
+  var clip=document.createElement('style')
+  clip.textContent='html,body{overflow-x:hidden!important;overflow-y:auto!important;max-width:100%!important;overscroll-behavior:contain}.content-area,.history-content-area,[class*=content-area]{overflow-y:auto!important;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}'
+  ;(document.head||document.documentElement).appendChild(clip)
+}catch(e){}
 function post(msg){try{window.parent.postMessage(msg,'*')}catch(e){}}
 function reportHeight(){post({type:'cl-height',height:Math.ceil(document.documentElement.getBoundingClientRect().height)})}
 document.addEventListener('DOMContentLoaded',reportHeight)
@@ -85,6 +92,11 @@ var seq=0,pending={}
 function rpc(type,payload){return new Promise(function(resolve){var id='r'+(++seq);pending[id]=resolve;var msg={type:type,reqId:id};for(var k in payload){msg[k]=payload[k]}post(msg)})}
 window.addEventListener('message',function(e){
   var data=e.data||{}
+  if(data.type==='cl-zoom'&&typeof data.font==='number'&&isFinite(data.font)){
+    document.documentElement.style.setProperty('zoom',String(data.font))
+    setTimeout(reportHeight,50)
+    return
+  }
   if((data.type==='cl-var-result'||data.type==='cl-ok-result')&&pending[data.reqId]){pending[data.reqId](data.value);delete pending[data.reqId]}
 })
 window.getvar=function(path){return rpc('cl-getvar',{path:path})}

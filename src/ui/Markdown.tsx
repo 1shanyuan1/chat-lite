@@ -6,10 +6,11 @@ import rehypeRaw from 'rehype-raw'
 import rehypeSanitize from 'rehype-sanitize'
 import rehypeKatex from 'rehype-katex'
 import { applyDisplayRegex } from '@/chat/card-regex'
-import { cleanCardHtml, scopeCss, cardSanitizeSchema, markdownToHtml } from '@/chat/card-html'
+import { cleanCardHtml, scopeCss, cardSanitizeSchema, markdownToHtml, splitCardDocument, unwrapCardFence } from '@/chat/card-html'
 import { normalizeLatexDelimiters } from '@/ui/latex'
 import type { SettingDoc } from '@/chat/settings'
 import MessageIframe from '@/ui/MessageIframe'
+import CardFrame from '@/ui/CardFrame'
 import CodeBlock from '@/ui/CodeBlock'
 
 /**
@@ -39,9 +40,10 @@ export default function Markdown({
   const isCard = Boolean(docs && docs.length > 0)
   const thMode = isCard && (docs ?? []).some((d) => (d.helperScripts?.length ?? 0) > 0)
   const scopeClass = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const panelLike = /<(div|table|section|main|iframe|style|bts)\b/i.test(content)
 
   const prepared = useMemo(() => {
-    const display = isCard ? applyDisplayRegex(content, docs ?? [], userName, thMode) : content
+    const display = isCard ? unwrapCardFence(applyDisplayRegex(content, docs ?? [], userName, thMode)) : content
     if (!isCard) {
       return { display, mode: 'plain' as const, body: normalizeLatexDelimiters(display), scopedCss: '' }
     }
@@ -72,19 +74,38 @@ export default function Markdown({
     }
   }, [thMode, prepared.body])
 
-  // 面板脚本消息走 iframe：整段原文进 srcDoc；同源与否由 thMode 决定
-  if (prepared.mode === 'iframe') return <MessageIframe html={prepared.display} sameOrigin={thMode} />
+  // 面板脚本消息走 iframe：只把 <bts> 之后的页面放进 srcDoc，正文留在消息里。
+  // 否则正文会占满 iframe 窗口，把卡挤出视口（也正是高度失控的来源之一）。
+  if (prepared.mode === 'iframe') {
+    const split = splitCardDocument(prepared.display)
+    if (split.before.trim()) {
+      return (
+        <div>
+          <Markdown content={split.before} className={className} docs={docs} userName={userName} />
+          <CardFrame kind="iframe">
+            <MessageIframe html={split.page} sameOrigin={thMode} />
+          </CardFrame>
+        </div>
+      )
+    }
+    return (
+      <CardFrame kind="iframe">
+        <MessageIframe html={split.page} sameOrigin={thMode} />
+      </CardFrame>
+    )
+  }
 
   // 酒馆助手卡：静态 HTML + ST 类名锚点（全局脚本按 .mes_text 定位消息）
   if (thMode) {
-    return (
+    const body = (
       <div className={`${className} mes_block`}>
         <div className="mes_text" dangerouslySetInnerHTML={{ __html: thHtml }} />
       </div>
     )
+    return panelLike ? <CardFrame kind="html">{body}</CardFrame> : body
   }
 
-  return (
+  const body = (
     <div className={prepared.scopedCss ? `${className} ${scopeClass}` : className}>
       {prepared.scopedCss && <style>{prepared.scopedCss}</style>}
       <ReactMarkdown
@@ -109,4 +130,5 @@ export default function Markdown({
       </ReactMarkdown>
     </div>
   )
+  return isCard && panelLike ? <CardFrame kind="html">{body}</CardFrame> : body
 }

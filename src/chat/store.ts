@@ -451,7 +451,12 @@ export const useApp = create<AppState>()((set, get) => {
         speakerDoc?.name ?? (castCount > 1 ? '对方' : (docs[0]?.name ?? ''))
       )
       const recent = contextWindow(history.map((m) => m.content))
-      const matched = matchWorldEntries(collectEntries(activeDocs, userName), recent)
+      const matched = matchWorldEntries(
+        collectEntries(activeDocs, userName),
+        recent,
+        Math.min(200, Math.max(1, get().config.worldEntryLimit ?? 40)),
+        Math.min(200000, Math.max(600, get().config.worldBudget ?? 12000))
+      )
       // @D 深度条目分流：普通条目进 world 槽位，深度条目在组装时插进历史
       const { inPrompt, atDepth } = splitWorldEntries(matched)
       worldBlock = renderWorldEntries(inPrompt)
@@ -462,6 +467,18 @@ export const useApp = create<AppState>()((set, get) => {
         .map((doc) => (doc.postHistory?.trim() ? applyMacros(doc.postHistory, doc.name, userName) : ''))
         .filter(Boolean)
         .join('\n\n')
+      // 带【群聊页面】协议的卡：模型很容易只写正文/只写片段，末尾再压一句格式要求
+      const pageProtocol = activeDocs.some((doc) =>
+        (doc.regexScripts ?? []).some((s) => /群聊页面/.test(s.find) || /群聊页面/.test(s.replace))
+      )
+      if (pageProtocol) {
+        const guard =
+          '【输出格式·最高优先级】上一轮/开场里的整页结构必须原样沿用：正文之后输出【群聊页面】，' +
+          '先写“前文内容:”，再写“本次内容:”，本次 12–16 条发言（必须含 [user发言:...] 和普通发言，' +
+          '可含管理/群主/搬史/特殊发言），用【/群聊页面】收尾，最后另起一行输出' +
+          '【攻略进度:{0-100}%|user想法:{20字内}】。只写正文、只写片段、把发言写成散文，都算格式错误。'
+        postHistory = [postHistory, guard].filter(Boolean).join('\n\n')
+      }
     }
 
     // 提示词按会话绑定：选了才带，不选就什么都不注入

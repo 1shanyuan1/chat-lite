@@ -2061,7 +2061,7 @@ ok(duped.length === 1, '重复内容去重')
 // 超长条目受 token 预算约束
 const huge = { id: 'h', keys: ['森林'], content: '很长的设定'.repeat(600), enabled: true, constant: false }
 const small = { id: 's', keys: ['森林'], content: '短设定', enabled: true, constant: false }
-const budgeted = matchWorldEntries([small, huge], '森林', 6)
+const budgeted = matchWorldEntries([small, huge], '森林', 6, 100)
 ok(budgeted.length === 1 && budgeted[0].id === 's', '超预算的条目被跳过')
 
 // post_history_instructions：OpenAI 留在 messages 末尾，Anthropic/Gemini 折进顶层 system
@@ -2886,7 +2886,7 @@ ok(MANUAL_SECTIONS.length >= 18, `说明书节数完整（${MANUAL_SECTIONS.leng
 ok(new Set(MANUAL_SECTIONS.map((s) => s.id)).size === MANUAL_SECTIONS.length, '说明书锚点不重复')
 ok(MANUAL_SECTIONS.every((s) => s.title.trim() && s.md.trim().length > 50), '每节都有标题和正文')
 ok(MANUAL_SECTIONS.some((s) => s.id === 'group' && s.md.includes('发言顺序')), '说明书包含群聊入门')
-ok(CHANGELOG.length >= 2 && CHANGELOG[0].version === '2026.11.30.1', '更新日志最新版本正确')
+ok(CHANGELOG.length >= 2 && CHANGELOG[0].version === '2026.11.30.2', '更新日志最新版本正确')
 ok(CHANGELOG[0].items.length >= 8, `最新更新日志足够详细（${CHANGELOG[0].items.length} 条）`)
 
 /* ---------------- 汇总 ---------------- */

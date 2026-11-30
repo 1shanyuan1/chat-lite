@@ -46,6 +46,15 @@ export interface ChatConfig {
   }
   /** 消息气泡模式（实验版）：true = 助手回复也用气泡（默认平铺） */
   bubbles?: boolean
+  /** 世界书注入预算（token），默认 12000；常驻条目优先，超预算才丢。 */
+  worldBudget?: number
+  /** 关键词命中的世界书条目上限，默认 40；常驻条目不计入。 */
+  worldEntryLimit?: number
+  /**
+   * 面板卡缩放（全局）：font = 卡内字号，shell = 整张卡的大小。
+   * font 走 iframe 内的 documentElement zoom（文字重排）；shell 走外层等比缩放（窗口变小、留白变大）。
+   */
+  cardZoom?: { font?: number; shell?: number; height?: number; width?: number }
   /**
    * 设定发展模式（写作专属）：开新会话时把挂载的设定复制成一份发展稿，
    * AI 可以在写作过程中更新它，原卡保持不变。

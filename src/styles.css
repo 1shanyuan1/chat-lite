@@ -355,3 +355,12 @@ input {
   color: var(--color-blue-600);
   text-decoration: underline;
 }
+
+/* 面板 iframe 的高度归卡片壳：同源 TH 脚本常直接写 frameElement.style.height，
+   普通的 inline style 会赢过我们，所以用 !important 锁住；内部内容自己滚。 */
+.card-body-frame {
+  height: var(--card-frame-h, 549px) !important;
+  min-height: 0 !important;
+  max-height: var(--card-frame-h, 549px) !important;
+  width: 100% !important;
+}

@@ -9,6 +9,7 @@ import { resolveProtocol, type ProtocolSetting } from '@/chat/protocol'
 import { labelOf, reasoningEfforts, supportsTemperature } from '@/chat/reasoning'
 import { BUILTIN_PACKS, findPack } from '@/chat/packs'
 import Markdown from '@/ui/Markdown'
+import { useAutoFollowScroll } from '@/ui/useAutoFollowScroll'
 import QuickReplies from '@/ui/QuickReplies'
 import GroupSpeakers from '@/ui/GroupSpeakers'
 import GroupPanel from '@/ui/GroupPanel'
@@ -1361,6 +1362,45 @@ function SettingsSheet() {
           只在挂了设定文件（角色卡/世界书）时注入。支持 <code>{'{{user}}'}</code>，<code>{'{{char}}'}</code> 会替换成角色名。
         </p>
 
+        <div className="mb-1 mt-4 border-t border-neutral-100 pt-3 text-xs text-neutral-500">世界书</div>
+        <div className="mb-1 mt-2 flex items-center justify-between">
+          <label className="block text-xs text-neutral-500">注入上限（token）</label>
+          <span className="text-[10px] text-neutral-400">默认 12000</span>
+        </div>
+        <input
+          className={`${field} mb-1`}
+          inputMode="numeric"
+          placeholder="12000"
+          value={draft.worldBudget ?? ''}
+          onChange={(e) => {
+            const n = Number(e.target.value.replace(/[^\d]/g, ''))
+            setDraft({ ...draft, worldBudget: n ? Math.min(200000, n) : undefined })
+          }}
+          aria-label="世界书注入上限"
+        />
+        <p className="mb-3 text-[10px] leading-relaxed text-neutral-400">
+          常驻条目优先，超出预算才丢。卡很大时调到 20000–50000；只想省钱就调低。按每轮都会重新计费。
+        </p>
+
+        <div className="mb-1 flex items-center justify-between">
+          <label className="block text-xs text-neutral-500">最多条目</label>
+          <span className="text-[10px] text-neutral-400">默认 40</span>
+        </div>
+        <input
+          className={`${field} mb-1`}
+          inputMode="numeric"
+          placeholder="40"
+          value={draft.worldEntryLimit ?? ''}
+          onChange={(e) => {
+            const n = Number(e.target.value.replace(/[^\d]/g, ''))
+            setDraft({ ...draft, worldEntryLimit: n ? Math.min(200, n) : undefined })
+          }}
+          aria-label="世界书最多条目"
+        />
+        <p className="mb-3 text-[10px] leading-relaxed text-neutral-400">
+          只限制关键词命中的条目；常驻条目不受这个数限制。
+        </p>
+
         <div className="mb-1 mt-4 border-t border-neutral-100 pt-3 text-xs text-neutral-500">记忆</div>
         <MemorySection
           value={Boolean(draft.longMemory)}
@@ -1894,7 +1934,17 @@ export default function App() {
     pendingGreetingIndex,
   } = useApp()
   const bottomRef = useRef<HTMLDivElement>(null)
+  const chatRef = useRef<HTMLElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const openingRef = useRef<HTMLDivElement>(null)
+  const { autoFollow, forceLatest } = useAutoFollowScroll({
+    containerRef: chatRef,
+    contentRef,
+    bottomRef,
+    enabled: !browse,
+    turns,
+    sessionKey: currentId,
+  })
   const session = sessions.find((s) => s.id === currentId)
 
   // 外观写到 html 的 data 属性上；色组重写全套 --color-* 中性阶（含明暗、全局无例外）
@@ -1962,8 +2012,16 @@ export default function App() {
     pendingDocs.find((d) => d.firstMessage?.trim() || (d.greetings?.length ?? 0) > 0)?.name ?? ''
   const firstTurn = turns[0]
   // 只有「一条消息、且是开场白」时才能换——说过话之后换，上下文就对不上了
+  // 面板卡的开场由卡自己负责，选开头按钮会让人以为还能换一个普通文本开场
+  const panelCard = sessionDocs.some((d) =>
+    (d.regexScripts ?? []).some(
+      (s) =>
+        /群聊页面|<bts>|<!DOCTYPE/i.test(s.replace ?? '') ||
+        /群聊页面|<bts>/i.test(s.find ?? '')
+    )
+  )
   const greetingTurnId =
-    firstTurn && turns.length === 1 && !activeVariant(firstTurn).user.content.trim() && greetings.length > 1
+    firstTurn && !panelCard && turns.length === 1 && !activeVariant(firstTurn).user.content.trim() && greetings.length > 1
       ? firstTurn.id
       : null
   const activeGreeting = greetingTurnId
@@ -1974,12 +2032,6 @@ export default function App() {
   const activeHit = browse && browseHits.length > 0 ? browseHits[Math.min(browse.index, browseHits.length - 1)] : null
   const activeHitKey = activeHit ? `${activeHit.turnId}-${activeHit.field}` : ''
   const scrollLockRef = useRef('')
-
-  // 浏览状态下不追底，否则每来一段流式内容都会把用户拽回去
-  useEffect(() => {
-    if (browse) return
-    bottomRef.current?.scrollIntoView({ block: 'end' })
-  }, [turns, browse])
 
   // 换了一段开场就把预览拉到眼前——这段马上会跟着第一句话发出去，得让用户看清
   const lastPickRef = useRef(pendingGreetingIndex)
@@ -2154,7 +2206,7 @@ export default function App() {
       </header>
 
       {/* overflow-x-hidden：消息区只允许纵向滚。断行兜底在 styles.css 的 main 规则里 */}
-      <main id="chat" className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4">
+      <main ref={chatRef} id="chat" className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4">
 
         {session?.recap && (
           <div className="mb-4 rounded-xl bg-neutral-50 px-3 py-2">
@@ -2185,6 +2237,7 @@ export default function App() {
           </div>
         )}
 
+        <div ref={contentRef}>
         {turns.map((turn) => {
           const variant = activeVariant(turn)
           const live = streamingTurnId === turn.id
@@ -2374,8 +2427,17 @@ export default function App() {
             </div>
           )
         })}
+        </div>
 
         {error && <div className="mb-4 rounded-xl bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-600">{error}</div>}
+        {!browse && !autoFollow && (
+          <button
+            className="sticky bottom-2 z-10 ml-auto block rounded-full bg-neutral-900 px-3 py-1.5 text-[11px] text-white shadow"
+            onClick={forceLatest}
+          >
+            回到最新
+          </button>
+        )}
         <div ref={bottomRef} className={streamingTurnId ? 'h-1' : undefined} />
       </main>
 

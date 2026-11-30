@@ -3,7 +3,7 @@ import { estimateTokens } from './tokens'
 import type { WireMessage } from './protocol'
 
 /** 一次最多注入多少 token 的设定条目——比「最多几条」更贴近真实开销 */
-const ENTRY_BUDGET = 900
+const ENTRY_BUDGET = 12000
 
 /**
  * 世界书命中：常驻条目必进，其余按关键词在最近对话里找。
@@ -40,7 +40,12 @@ function keyHits(key: string, raw: string, lower: string, entry: WorldEntry): bo
  * 3. 命中多个关键词的排前面；同分按 insertion_order，再按原始顺序。
  * 4. 除了条数上限还有 token 预算，长条目不至于把上下文挤爆。
  */
-export function matchWorldEntries(entries: WorldEntry[], contextText: string, limit = 6): WorldEntry[] {
+export function matchWorldEntries(
+  entries: WorldEntry[],
+  contextText: string,
+  limit = 40,
+  budget = ENTRY_BUDGET
+): WorldEntry[] {
   if (entries.length === 0) return []
   const raw = contextText
   const lower = contextText.toLowerCase()
@@ -76,16 +81,19 @@ export function matchWorldEntries(entries: WorldEntry[], contextText: string, li
   const picked: WorldEntry[] = []
   const seen = new Set<string>()
   let used = 0
+  // limit 只约束「关键词命中」的条目；常驻条目按卡的设计必须进，不受条数上限影响
+  let pickedConditional = 0
   for (const { entry } of scored) {
-    if (picked.length >= limit) break
+    if (!entry.constant && pickedConditional >= limit) break
     const text = entry.content.trim()
     if (!text || seen.has(text)) continue
     const cost = estimateTokens(text)
     // 预算再紧也至少给一条，否则等于设定全丢
-    if (used + cost > ENTRY_BUDGET && picked.length > 0) continue
+    if (used + cost > budget && picked.length > 0) continue
     seen.add(text)
     picked.push(entry)
     used += cost
+    if (!entry.constant) pickedConditional += 1
   }
   return picked
 }
