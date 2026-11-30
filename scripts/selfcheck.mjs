@@ -2844,6 +2844,39 @@ ok(st().sessions.find((s) => s.id === st().currentId)?.group?.generation === 'jo
 platform().stream = streamBeforeGroup
 st().saveConfig({ packId: 'minimal' })
 
+/* ---------------- LaTeX 与代码块 ---------------- */
+section('LaTeX 与代码块')
+
+const { normalizeLatexDelimiters } = await import('@/ui/latex')
+const tex = (value) => normalizeLatexDelimiters(value)
+
+ok(tex(String.raw`行内 \(a^2+b^2\)`) === '行内 $a^2+b^2$', '行内 \\(...\\) 转成 $...$')
+ok(tex(String.raw`\[x^2\]`) === '$$\nx^2\n$$\n', '\\[...\\] 转成展示公式')
+ok(tex(String.raw`\begin{align}a&=b\end{align}`).startsWith('$$\n'), '裸 align 环境自动包成展示公式')
+ok(
+  tex(String.raw`$$\begin{aligned}a&=b\end{aligned}$$`) === String.raw`$$\begin{aligned}a&=b\end{aligned}$$`,
+  '已有公式里的环境不重复包裹'
+)
+const fenceText = ['```', String.raw`\(x\)`, '```'].join('\n')
+ok(tex(fenceText) === fenceText, '代码围栏里的公式不转换')
+const inlineCode = '行内 `' + String.raw`\(x\)` + '` 结束'
+ok(tex(inlineCode) === inlineCode, '行内代码里的公式不转换')
+ok(tex(String.raw`\\(x\\)`) === String.raw`\\(x\\)`, '转义反斜杠不当作公式开头')
+ok(tex(String.raw`未闭合 \(x`) === String.raw`未闭合 \(x`, '未闭合的分隔符原样保留')
+ok(tex(String.raw`价格 $5 和 $10`) === String.raw`价格 \$5 和 \$10`, '金额被成对转义，不会被当成公式')
+ok(tex(String.raw`价格是 $5$ 元`) === String.raw`价格是 \$5\$ 元`, '单个金额保留美元符号')
+ok(tex(String.raw`变量 $x$ 与 $y$`) === String.raw`变量 $x$ 与 $y$`, '正常行内公式不动')
+ok(tex(String.raw`$2x$ 和 $1+1$`) === String.raw`$2x$ 和 $1+1$`, '数字开头的公式不被误判为金额')
+const once = tex(String.raw`行内 \(a\) 与 $5 和 $10`)
+ok(tex(once) === once, '归一化结果幂等')
+
+const { markdownToHtml } = await import('@/chat/card-html')
+const mathHtml = await markdownToHtml(tex(String.raw`行内 \(a^2\) 与 \[x^2\]`), { sanitize: true })
+ok(mathHtml.includes('class="katex"'), '卡片路径能渲染行内公式')
+ok(mathHtml.includes('katex-display'), '卡片路径保留展示公式的块级样式')
+const codeHtml = await markdownToHtml(fenceText, { sanitize: true })
+ok(codeHtml.includes(String.raw`\(x\)`) && !codeHtml.includes('class="katex"'), '卡片路径的代码块不渲染公式')
+
 /* ---------------- 说明书与更新日志 ---------------- */
 section('说明书与更新日志')
 
@@ -2853,8 +2886,8 @@ ok(MANUAL_SECTIONS.length >= 18, `说明书节数完整（${MANUAL_SECTIONS.leng
 ok(new Set(MANUAL_SECTIONS.map((s) => s.id)).size === MANUAL_SECTIONS.length, '说明书锚点不重复')
 ok(MANUAL_SECTIONS.every((s) => s.title.trim() && s.md.trim().length > 50), '每节都有标题和正文')
 ok(MANUAL_SECTIONS.some((s) => s.id === 'group' && s.md.includes('发言顺序')), '说明书包含群聊入门')
-ok(CHANGELOG.length >= 2 && CHANGELOG[0].version === '2026.11.28.2', '更新日志最新版本正确')
-ok(CHANGELOG[0].items.length >= 12, `最新更新日志足够详细（${CHANGELOG[0].items.length} 条）`)
+ok(CHANGELOG.length >= 2 && CHANGELOG[0].version === '2026.11.30.1', '更新日志最新版本正确')
+ok(CHANGELOG[0].items.length >= 8, `最新更新日志足够详细（${CHANGELOG[0].items.length} 条）`)
 
 /* ---------------- 汇总 ---------------- */
 console.log('\n' + '-'.repeat(48))

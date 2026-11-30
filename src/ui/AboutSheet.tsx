@@ -6,6 +6,7 @@ import packageInfo from '../../package.json'
 import { platform } from '@/platform'
 import { useApp } from '@/chat/store'
 import { checkUpdate } from '@/chat/update'
+import { copyText } from '@/ui/clipboard'
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from './icons'
 import { ABOUT_INTRO, ABOUT_CREDITS } from './about-text'
 import { SUPPORT_MD } from './support-text'
@@ -22,23 +23,6 @@ const MEDIA: Array<{ label: string; copy?: string; url?: string }> = [
   { label: '哔哩哔哩', url: 'https://space.bilibili.com/382003849' },
   { label: 'GitHub', url: 'https://github.com/1shanyuan1/chat-lite' },
 ]
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.style.position = 'fixed'
-    area.style.left = '-9999px'
-    document.body.appendChild(area)
-    area.select()
-    const ok = document.execCommand('copy')
-    area.remove()
-    return ok
-  }
-}
 
 /** 关于页里的外链统一走平台打开（安卓系统浏览器，网页新标签） */
 const mdComponents = {

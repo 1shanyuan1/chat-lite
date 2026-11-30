@@ -5,6 +5,7 @@ import { buildPngCard, pngCardFileName } from '@/chat/png-export'
 import { FOLDER_CONTENTS, type FolderArea } from '@/chat/folders'
 import { humanizeError } from '@/chat/errors'
 import { platform } from '@/platform'
+import { copyText } from '@/ui/clipboard'
 import { emptySetting, summaryOf, type DocKind, type SettingDoc } from '@/chat/settings'
 import { formatSettingText, formattedDraft } from '@/chat/setting-format'
 import {
@@ -54,24 +55,6 @@ const pillOff = 'bg-neutral-100 text-neutral-600 active:bg-neutral-200'
 
 /** AI 整理的额外要求：跟着这台设备记，下次打开还在 */
 const FORMAT_INSTRUCTION_KEY = 'cl.formatInstruction'
-
-/** 复制全文：WebView 里 clipboard 偶尔不可用，退回到临时 textarea */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.style.position = 'fixed'
-    area.style.left = '-9999px'
-    document.body.appendChild(area)
-    area.select()
-    const ok = document.execCommand('copy')
-    area.remove()
-    return ok
-  }
-}
 
 /**
  * 一行简介。

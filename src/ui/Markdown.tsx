@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useId, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import remarkMath from 'remark-math'
 import rehypeRaw from 'rehype-raw'
 import rehypeSanitize from 'rehype-sanitize'
+import rehypeKatex from 'rehype-katex'
 import { applyDisplayRegex } from '@/chat/card-regex'
 import { cleanCardHtml, scopeCss, cardSanitizeSchema, markdownToHtml } from '@/chat/card-html'
+import { normalizeLatexDelimiters } from '@/ui/latex'
 import type { SettingDoc } from '@/chat/settings'
 import MessageIframe from '@/ui/MessageIframe'
+import CodeBlock from '@/ui/CodeBlock'
 
 /**
  * 两套 UI 共用的消息渲染器（App 与 AppNext 原本各有一份逐字重复的定义）。
@@ -38,12 +42,14 @@ export default function Markdown({
 
   const prepared = useMemo(() => {
     const display = isCard ? applyDisplayRegex(content, docs ?? [], userName, thMode) : content
-    if (!isCard) return { display, mode: 'plain' as const, body: display, scopedCss: '' }
+    if (!isCard) {
+      return { display, mode: 'plain' as const, body: normalizeLatexDelimiters(display), scopedCss: '' }
+    }
     const cleaned = cleanCardHtml(display)
     return {
       display,
       mode: cleaned.hasScript ? ('iframe' as const) : ('card' as const),
-      body: cleaned.body,
+      body: normalizeLatexDelimiters(cleaned.body),
       scopedCss: cleaned.css ? scopeCss(cleaned.css, scopeClass) : '',
     }
   }, [content, isCard, thMode, docs, userName, scopeClass])
@@ -82,8 +88,12 @@ export default function Markdown({
     <div className={prepared.scopedCss ? `${className} ${scopeClass}` : className}>
       {prepared.scopedCss && <style>{prepared.scopedCss}</style>}
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={isCard ? [rehypeRaw, [rehypeSanitize, cardSanitizeSchema]] : []}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={
+          isCard
+            ? [rehypeRaw, [rehypeSanitize, cardSanitizeSchema], [rehypeKatex, { strict: false }]]
+            : [[rehypeKatex, { strict: false }]]
+        }
         components={{
           /* 超宽表格（长英文表头/单元格）在表内横滚，不撑破消息区 */
           table: ({ node, ...props }) => (
@@ -91,6 +101,8 @@ export default function Markdown({
               <table {...props} />
             </div>
           ),
+          /* 代码块右上角的复制键 */
+          pre: CodeBlock,
         }}
       >
         {prepared.body}

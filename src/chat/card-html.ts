@@ -132,6 +132,11 @@ export const cardSanitizeSchema: SanitizeOptions = {
     textarea: ['name', 'rows', 'placeholder', 'disabled'],
     button: ['type', 'name', 'value', 'disabled'],
     font: ['color', 'size', 'face'],
+    // remark-math 把公式写成 <code class="language-math math-inline">；
+    // 默认白名单只留 language-*，会把 math-inline / math-display 洗掉，
+    // 后续 rehype-katex 就分不清行内还是展示公式了。
+    code: [...(defaultSchema.attributes?.code ?? []), ['className', /^math-/]],
+    span: [...(defaultSchema.attributes?.span ?? []), ['className', /^math-/]],
     td: [...(defaultSchema.attributes?.td ?? []), 'colspan', 'rowspan', 'bgcolor'],
     th: [...(defaultSchema.attributes?.th ?? []), 'colspan', 'rowspan', 'bgcolor'],
   },
@@ -150,15 +155,21 @@ async function getHtmlProc() {
   if (htmlProc) return htmlProc
   const { unified } = await import('unified')
   const remarkParse = (await import('remark-parse')).default
+  const remarkMath = (await import('remark-math')).default
   const remarkRehype = (await import('remark-rehype')).default
   const rehypeRawPlugin = (await import('rehype-raw')).default
   const rehypeSanitizePlugin = (await import('rehype-sanitize')).default
+  const rehypeKatex = (await import('rehype-katex')).default
   const toHtml = (await import('hast-util-to-html')).toHtml
   const proc = unified()
     .use(remarkParse)
+    .use(remarkMath)
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(rehypeRawPlugin)
     .use(rehypeSanitizePlugin, cardSanitizeSchema)
+    // KaTeX 必须在 sanitize 之后跑：生成的大量 span / MathML 不在白名单里，
+    // 但它们是库自己的输出，可信；跑在前面会被洗成纯文本。
+    .use(rehypeKatex, { strict: false })
   htmlProc = { run: (md: string) => toHtml(proc.runSync(proc.parse(md))) }
   return htmlProc
 }
@@ -181,13 +192,17 @@ export async function markdownToHtml(
   if (opts?.sanitize === false) {
     const { unified } = await import('unified')
     const remarkParse = (await import('remark-parse')).default
+    const remarkMath = (await import('remark-math')).default
     const remarkRehype = (await import('remark-rehype')).default
     const rehypeRawPlugin = (await import('rehype-raw')).default
+    const rehypeKatex = (await import('rehype-katex')).default
     const toHtml = (await import('hast-util-to-html')).toHtml
     const rawProc = unified()
       .use(remarkParse)
+      .use(remarkMath)
       .use(remarkRehype, { allowDangerousHtml: true })
       .use(rehypeRawPlugin)
+      .use(rehypeKatex, { strict: false })
     return toHtml(rawProc.runSync(rawProc.parse(source)))
   }
   return proc.run(source)

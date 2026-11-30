@@ -6,24 +6,8 @@ import { resolveChain } from '@/chat/branches'
 import { chainExportFilename, chainToMarkdown } from '@/chat/chain-export'
 import type { SettingDoc } from '@/chat/settings'
 import { useApp } from '@/chat/store'
+import { copyText } from '@/ui/clipboard'
 import Sheet from './Sheet'
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.style.position = 'fixed'
-    area.style.left = '-9999px'
-    document.body.appendChild(area)
-    area.select()
-    const ok = document.execCommand('copy')
-    area.remove()
-    return ok
-  }
-}
 
 /**
  * 导出某一条回答之上的单回复链。

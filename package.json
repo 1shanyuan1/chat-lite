@@ -1,7 +1,7 @@
 {
   "name": "chat-lite",
   "private": true,
-  "version": "2026.11.28",
+  "version": "2026.11.30",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -34,13 +34,16 @@
     "capacitor-stream-http": "^0.1.0",
     "fflate": "^0.8.3",
     "hast-util-to-html": "^9.0.7",
+    "katex": "^0.16.47",
     "pdfjs-dist": "^6.5.438",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^9.0.1",
+    "rehype-katex": "^7.0.1",
     "rehype-raw": "^7.0.0",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.0",
+    "remark-math": "^6.0.0",
     "zustand": "^5.0.2"
   },
   "devDependencies": {
