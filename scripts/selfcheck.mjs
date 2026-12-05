@@ -1315,6 +1315,74 @@ try {
 }
 ok(scanned.includes('没有可提取的文字'), '没有文字层的 PDF 给出扫描件提示')
 
+/* ---------------- 附件格式放开（图片 / RTF / ODF / 旧版 Office / 文本兜底） ---------------- */
+section('附件格式放开')
+
+// —— 图片：解码器不可用（node 里没有 createImageBitmap）也要原样带走，而不是拒收
+ok(att.ATTACH_ACCEPT.includes('image/*') && att.ATTACH_ACCEPT.includes('.png'), '选择器白名单显式列出 png')
+const pngAttach = await att.readAttachment(new File([png], 'shot.png', { type: 'image/png' }))
+ok(pngAttach.kind === 'image' && pngAttach.mime === 'image/png', 'PNG 当图片附件收下')
+ok(pngAttach.dataUrl.startsWith('data:image/png;base64,'), 'PNG 解码失败时回退成原始字节')
+const octetAttach = await att.readAttachment(new File([png], 'shot.png', { type: 'application/octet-stream' }))
+ok(octetAttach.mime === 'image/png', 'File.type 缺失/给错时按魔数补 mime')
+
+const heicBytes = new Uint8Array([
+  0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0, 0, 0, 0,
+  0x6d, 0x69, 0x66, 0x31, 0x68, 0x65, 0x69, 0x63,
+])
+ok(ex.looksLikeHeic(heicBytes), 'HEIC 按 ftyp 品牌认出来')
+let heicMsg = ''
+try {
+  await att.readAttachment(new File([heicBytes], 'IMG_0001.heic'))
+} catch (e) {
+  heicMsg = e.message
+}
+ok(heicMsg.includes('HEIC'), 'HEIC 给出「先转 JPEG/PNG」的明确提示')
+
+// —— RTF：控制字剥掉、\par 变换行、\'hh 按 ansicpg 还原
+const rtf = String.raw`{\rtf1\ansi\ansicpg936\deff0{\fonttbl{\f0 SimSun;}}{\colortbl;\red0\green0\blue0;}\f0\fs24 \'b5\'da\'d2\'bb\'b6\'ce\par Second line\par}`
+const rtfOut = ex.rtfText(su(rtf))
+ok(rtfOut.includes('第一段'), 'RTF 按代码页还原中文（\\\'hh）')
+ok(rtfOut.includes('Second line'), 'RTF 保留 ASCII 正文')
+ok(!rtfOut.includes('SimSun') && !rtfOut.includes('fonttbl'), 'RTF 跳过字体表等目标组')
+ok(ex.looksLikeRtf(su(rtf)) && ex.sniffDocKind({ name: 'a.rtf' }, su(rtf)) === 'rtf', 'RTF 按魔数识别')
+
+// —— OpenDocument：包内 mimetype + content.xml
+const odtBytes = zs({
+  mimetype: su('application/vnd.oasis.opendocument.text'),
+  'content.xml': su(
+    '<office:document-content><office:body>'
+    + '<text:p>第一段<text:s text:c="2"/>带空格</text:p>'
+    + '<text:h>标题一</text:h>'
+    + '</office:body></office:document-content>',
+  ),
+})
+const odtOut = await ex.extractZipText(odtBytes)
+ok(odtOut.includes('第一段') && odtOut.includes('标题一'), 'odt 抽出段落与标题')
+ok(odtOut.includes('第一段  带空格'), 'odt 的 text:s 还原成空格')
+
+// —— 旧版 Office：OLE 魔数 + 宽字符正文，尽力提取
+const oleHead = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0, 0, 0, 0, 0])
+const oleBody = Buffer.from('旧版Word文档的正文内容', 'utf16le')
+const oleBytes = new Uint8Array([...oleHead, ...oleBody, 0, 0, 0x01, 0x02, 0xff])
+ok(ex.looksLikeOle(oleBytes) && ex.sniffDocKind({ name: 'a.doc' }, oleBytes) === 'ole', 'OLE 按魔数识别为旧版 Office')
+ok(ex.sniffDocKind({ name: 'a.xls' }, su('<table><tr><td>单元格</td></tr></table>')) === null, 'HTML 表格伪装成 .xls 时按文本处理')
+const oleOut = ex.oleText(oleBytes)
+ok(oleOut.includes('旧版Word文档的正文内容'), '旧版 Office 扫出宽字符正文')
+ok(oleOut.includes('粗略提取'), '旧版 Office 的提取结果带口径说明')
+const docAttach = await att.readAttachment(new File([oleBytes], '老文档.doc'))
+ok(docAttach.kind === 'text' && docAttach.text.includes('旧版Word文档的正文内容'), 'readAttachment 收下旧版 .doc')
+
+// —— 文本兜底：扩展名不认识也能读，认识的二进制仍拒收
+ok(ex.decodeTextLike(su('hello 中文')) === 'hello 中文', 'UTF-8 文本按内容认出来')
+ok(ex.decodeTextLike(new Uint8Array([0xd6, 0xd0, 0xce, 0xc4])) === '中文', 'GBK 文本按内容认出来')
+ok(ex.decodeTextLike(new Uint8Array([0, 1, 2, 3])) === null, '含 NUL 的字节不算文本')
+ok(ex.isKnownBinary('a.exe') && !ex.isKnownBinary('a.lrc'), '二进制扩展名单独标记')
+const lrcAttach = await att.readAttachment(new File([su('[00:01]第一句歌词')], 'song.lrc'))
+ok(lrcAttach.kind === 'text' && lrcAttach.text.includes('第一句歌词'), '没列进白名单的 .lrc 也能当文本带')
+const rtfAttach = await att.readAttachment(new File([su(rtf)], '说明.rtf'))
+ok(rtfAttach.kind === 'text' && rtfAttach.text.includes('第一段'), 'readAttachment 收下 .rtf')
+
 /* ---------------- 联网搜索 ---------------- */
 section('联网搜索')
 
@@ -3017,7 +3085,9 @@ ok(MANUAL_SECTIONS.length >= 18, `说明书节数完整（${MANUAL_SECTIONS.leng
 ok(new Set(MANUAL_SECTIONS.map((s) => s.id)).size === MANUAL_SECTIONS.length, '说明书锚点不重复')
 ok(MANUAL_SECTIONS.every((s) => s.title.trim() && s.md.trim().length > 50), '每节都有标题和正文')
 ok(MANUAL_SECTIONS.some((s) => s.id === 'group' && s.md.includes('发言顺序')), '说明书包含群聊入门')
-ok(CHANGELOG.length >= 2 && CHANGELOG[0].version === '2026.12.4.2', '更新日志最新版本正确')
+const fsNode = await import('node:fs')
+const pkgVersion = JSON.parse(fsNode.readFileSync('package.json', 'utf8')).version
+ok(CHANGELOG[0].version.startsWith(pkgVersion), `更新日志最新版本与 package.json 对齐（${pkgVersion}）`)
 ok(CHANGELOG[0].items.length >= 8, `最新更新日志足够详细（${CHANGELOG[0].items.length} 条）`)
 
 /* ---------------- 汇总 ---------------- */

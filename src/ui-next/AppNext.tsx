@@ -18,7 +18,7 @@ import {
   sumUsage,
 } from '@/chat/tokens'
 import { useApp } from '@/chat/store'
-import { formatSize, MAX_IMAGES, readAttachment, type Attachment } from '@/chat/attachments'
+import { ATTACH_ACCEPT, formatSize, MAX_IMAGES, readAttachment, type Attachment } from '@/chat/attachments'
 import { CUSTOM_PRESETS, resolveSearchMode, resolveSearchSource } from '@/chat/web-search'
 import { resolveVisionTarget } from '@/chat/vision'
 import { listProviders, keyForProvider } from '@/chat/credentials'
@@ -1710,7 +1710,7 @@ function Composer({ meter, opening }: { meter?: React.ReactNode; opening?: strin
           type="file"
           multiple
           className="hidden"
-          accept="image/*,.pdf,.docx,.xlsx,.pptx,.zip,.txt,.md,.markdown,.json,.jsonl,.csv,.tsv,.yaml,.yml,.xml,.html,.htm,.css,.js,.jsx,.ts,.tsx,.vue,.py,.java,.kt,.go,.rs,.c,.h,.cpp,.hpp,.cs,.php,.rb,.swift,.lua,.sh,.bash,.sql,.log,.ini,.toml,.conf,.env,.properties,.gradle"
+          accept={ATTACH_ACCEPT}
           onChange={(e) => void pickFiles(e.target.files)}
         />
         <textarea

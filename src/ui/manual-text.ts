@@ -248,8 +248,10 @@ export const MANUAL_SECTIONS: ManualSection[] = [
   {
     id: 'attachments',
     title: '附件与识图',
-    md: `- **能带什么**：图片、PDF、Word / Excel / PPT、压缩包、txt / md / json / csv / 代码等文本
-- **类型按内容识别**：扩展名写错也能认；老格式 .doc / .xls / .ppt 是二进制格式，暂不支持，请另存为新格式
+    md: `- **能带什么**：图片（png / jpg / webp / gif / bmp / avif）、PDF、Word / Excel / PPT（新旧格式都行）、RTF、OpenDocument（odt / ods / odp）、EPUB、压缩包，以及任何文本类文件
+- **类型按内容识别**：扩展名写错也能认；扩展名不认识也不要紧，能按 UTF-8 / GBK 解开就当文本带（.lrc / .tex / .bat / 无后缀配置都行）
+- **图片**：解码不了的图（超长截图、少见编码）也会原样发出去，不会因为「解不开」直接拒收；HEIC / HEIF 需要先在相册里导出成 JPEG / PNG
+- **旧版 Office**：.doc / .xls / .ppt 是二进制格式，按文本粗略提取——文字能读，版式、表格结构与图片会丢；要保留结构请另存为 .docx / .xlsx / .pptx
 - **PDF**：能抽出文字层；扫描件只有图片没有文字层，抽不出内容
 - **压缩包**：会进去把能转文本的文件提出来，嵌着的 Office / PDF / zip 也会解析一层，超限条目会被挡掉
 - **单条上限**：最多 9 张图片；文本附件超过 20 万字符会截断

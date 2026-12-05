@@ -43,10 +43,30 @@ function textOf(node: unknown): string {
   return ''
 }
 
-/** 工具栏上的小按钮：复用 .md-copy 的样式（卡片作用域 CSS 会改 button，这里必须自带样式） */
-function BarButton({ children, onClick }: { children: string; onClick: () => void }) {
+/**
+ * 工具栏上的小按钮：复用 .md-copy 的样式（卡片作用域 CSS 会改 button，这里必须自带样式）。
+ * big 用于全屏顶栏——那是手机上唯一的出口，触控目标得够大（44px 起步），
+ * 否则贴着状态栏的一小块区域按不准，看起来就像「点不动」。
+ */
+function BarButton({ children, onClick, big }: { children: string; onClick: () => void; big?: boolean }) {
   return (
-    <button type="button" className="md-copy" style={{ opacity: 1 }} onClick={onClick}>
+    <button
+      type="button"
+      className="md-copy"
+      style={
+        big
+          ? {
+              opacity: 1,
+              minHeight: 36,
+              minWidth: 56,
+              padding: '8px 14px',
+              fontSize: 13,
+              borderRadius: 10,
+            }
+          : { opacity: 1 }
+      }
+      onClick={onClick}
+    >
       {children}
     </button>
   )
@@ -155,14 +175,25 @@ export default function FencedBlock(props: ComponentProps<'pre'> & ExtraProps) {
                 alignItems: 'center',
                 gap: 8,
                 padding: '8px 12px',
+                /*
+                 * 全屏是 position:fixed;inset:0，铺到可视区最顶边。
+                 * 手机（尤其 Android 15 的 edge-to-edge、带刘海/挖孔的屏）里，
+                 * 最上面那一条是系统的状态栏/信息条，触点会被系统吃掉——
+                 * 「返回」压在那儿就点不动。和顶栏同一套写法补上安全区。
+                 */
+                paddingTop: 'max(10px, env(safe-area-inset-top))',
+                minHeight: 52,
+                boxSizing: 'border-box',
+                flexShrink: 0,
                 borderBottom: '1px solid var(--color-neutral-200)',
               }}
             >
-              <BarButton onClick={() => setFull(false)}>返回</BarButton>
+              <BarButton big onClick={() => setFull(false)}>返回</BarButton>
               <span style={{ flex: 1, fontSize: 12, color: 'var(--color-neutral-400)' }}>渲染预览</span>
-              <BarButton onClick={() => setReloadKey((n) => n + 1)}>刷新</BarButton>
+              <BarButton big onClick={() => setReloadKey((n) => n + 1)}>刷新</BarButton>
             </div>
-            <div style={{ flex: 1, minHeight: 0 }}>
+            {/* 底部同样让出手势条/导航栏的位置，免得内容里的按钮贴着屏底按不到 */}
+            <div style={{ flex: 1, minHeight: 0, paddingBottom: 'env(safe-area-inset-bottom)' }}>
               <RenderFrame key={`full-${reloadKey}`} doc={doc} fill title="渲染预览（全屏）" />
             </div>
           </div>,
