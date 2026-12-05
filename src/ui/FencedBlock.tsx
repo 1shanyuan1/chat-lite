@@ -1,0 +1,173 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { ComponentProps } from 'react'
+import type { ExtraProps } from 'react-markdown'
+import { useApp } from '@/chat/store'
+import { AUTO_RENDER_LIMIT, isRenderable, wrapRenderDocument } from '@/chat/render-doc'
+import CodeBlock from '@/ui/CodeBlock'
+import RenderFrame from '@/ui/RenderFrame'
+
+/**
+ * 消息上下文：这条消息是不是还在流式生成，以及本消息还剩几个自动渲染名额。
+ * 流式期间不自动渲染——半截 HTML 反复重建 iframe 会白屏、闪烁、高度乱跳。
+ */
+export interface RenderContextValue {
+  live: boolean
+  slots: { used: number }
+}
+export const RenderContext = createContext<RenderContextValue>({ live: false, slots: { used: 0 } })
+
+/** 从 hast 节点里取围栏语言与原文（react-markdown 的 pre 节点） */
+function readFence(node: unknown): { lang?: string; code: string } {
+  const el = node as
+    | {
+        children?: Array<{
+          tagName?: string
+          properties?: Record<string, unknown>
+          children?: unknown[]
+        }>
+      }
+    | undefined
+  const codeEl = el?.children?.find((c) => c?.tagName === 'code')
+  const className = codeEl?.properties?.className
+  const list = Array.isArray(className) ? className.map(String) : typeof className === 'string' ? [className] : []
+  const lang = list.find((c) => c.startsWith('language-'))?.slice('language-'.length)
+  return { lang, code: textOf(codeEl) }
+}
+
+function textOf(node: unknown): string {
+  const el = node as { type?: string; value?: string; children?: unknown[] } | undefined
+  if (!el) return ''
+  if (el.type === 'text') return el.value ?? ''
+  if (Array.isArray(el.children)) return el.children.map(textOf).join('')
+  return ''
+}
+
+/** 工具栏上的小按钮：复用 .md-copy 的样式（卡片作用域 CSS 会改 button，这里必须自带样式） */
+function BarButton({ children, onClick }: { children: string; onClick: () => void }) {
+  return (
+    <button type="button" className="md-copy" style={{ opacity: 1 }} onClick={onClick}>
+      {children}
+    </button>
+  )
+}
+
+/**
+ * 围栏代码块：能渲染的（HTML / SVG）多一个「渲染」入口。
+ *
+ * 两种用法：
+ * - 沉浸模式（设置里开）且消息已生成完：默认渲染，无边框、高度跟内容走，
+ *   宽度破出气泡到消息区满宽；
+ * - 其余情况：先看源码，点「渲染」在气泡里就地渲染，「放大」进全屏（带刷新与返回）。
+ *
+ * 渲染永远走沙箱 iframe（无桥），源码永远可回退——无感不等于不可控。
+ */
+export default function FencedBlock(props: ComponentProps<'pre'> & ExtraProps) {
+  const { node, ...rest } = props
+  const { lang, code } = readFence(node)
+  const ctx = useContext(RenderContext)
+  const immersive = useApp((s) => Boolean(s.config.immersiveRender))
+  const bubbles = useApp((s) => Boolean(s.config.bubbles))
+  const theme = useApp((s) => (s.config.theme === 'dark' ? 'dark' : 'light'))
+  const [choice, setChoice] = useState<'auto' | 'code' | 'render'>('auto')
+  const [full, setFull] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+
+  const eligible = isRenderable(lang, code)
+  /**
+   * 自动渲染名额：一条消息最多 3 个块，按文档顺序先到先得。
+   * 名额只在第一次真的渲染时领（ref 记住），流式期间不领——
+   * 生成完 live 翻成 false 后，这里会重新判一次，那才是自动渲染的时机。
+   */
+  const claimed = useRef(false)
+  const canAuto = eligible && !ctx.live && immersive
+  const autoRender = claimed.current || (canAuto && ctx.slots.used < AUTO_RENDER_LIMIT)
+  if (autoRender && !claimed.current) {
+    claimed.current = true
+    ctx.slots.used += 1
+  }
+
+  // 全屏时锁住背景滚动，退出时还原
+  useEffect(() => {
+    if (!full) return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prev
+    }
+  }, [full])
+
+  const rendering = eligible && (choice === 'auto' ? autoRender : choice === 'render')
+  const doc = useMemo(() => (rendering ? wrapRenderDocument(code, theme) : ''), [rendering, code, theme])
+
+  if (!eligible) return <CodeBlock {...props} />
+
+  if (!rendering) {
+    return (
+      <CodeBlock
+        {...rest}
+        extra={
+          <button
+            type="button"
+            className="md-copy"
+            onClick={() => setChoice('render')}
+            aria-label="渲染这段代码"
+          >
+            渲染
+          </button>
+        }
+      />
+    )
+  }
+
+  const bleed = immersive && bubbles ? 16 : 0
+  // 高度以内容上报为准（首帧给个不跳变的高度）；沉浸模式的上限更松，所以「更无界」
+  const initialHeight = 120
+  const maxHeight = immersive
+    ? Math.min(Math.round(window.innerHeight * 1.2), 2400)
+    : Math.min(Math.round(window.innerHeight * 0.8), 1600)
+
+  return (
+    <div className="md-render" style={{ margin: '0.6em 0' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 4 }}>
+        <BarButton onClick={() => setChoice('code')}>源码</BarButton>
+        <BarButton onClick={() => setReloadKey((n) => n + 1)}>刷新</BarButton>
+        <BarButton onClick={() => setFull(true)}>放大</BarButton>
+      </div>
+      <div style={bleed ? { marginLeft: -bleed, marginRight: -bleed } : undefined}>
+        <RenderFrame key={reloadKey} doc={doc} minHeight={initialHeight} maxHeight={maxHeight} />
+      </div>
+      {full &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 60,
+              display: 'flex',
+              flexDirection: 'column',
+              background: theme === 'dark' ? '#171717' : '#fff',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '8px 12px',
+                borderBottom: '1px solid var(--color-neutral-200)',
+              }}
+            >
+              <BarButton onClick={() => setFull(false)}>返回</BarButton>
+              <span style={{ flex: 1, fontSize: 12, color: 'var(--color-neutral-400)' }}>渲染预览</span>
+              <BarButton onClick={() => setReloadKey((n) => n + 1)}>刷新</BarButton>
+            </div>
+            <div style={{ flex: 1, minHeight: 0 }}>
+              <RenderFrame key={`full-${reloadKey}`} doc={doc} fill title="渲染预览（全屏）" />
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  )
+}

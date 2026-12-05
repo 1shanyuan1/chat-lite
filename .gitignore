@@ -18,6 +18,7 @@
 !/tsconfig.json
 !/vite.config.ts
 !/ui-next.html
+!/render-test.html
 !/docs
 !/design
 !/scripts

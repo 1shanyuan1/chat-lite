@@ -329,6 +329,16 @@ input {
   overflow-x: auto;
   overflow-y: hidden;
 }
+/*
+ * 只有外层 auto 还不够：katex-display 是居中容器，子元素比它宽时会往两侧溢出，
+ * 而滚动只能滚到右侧——左半截永远滚不出来（美化包的超宽卡正好踩这个）。
+ * 让 .katex 至少占满一行并按内容撑开，宽度从左侧起算，整张卡就都能滚到。
+ */
+.md .katex-display > .katex {
+  display: inline-block;
+  min-width: 100%;
+  text-align: center;
+}
 .md .katex {
   font-size: 1.05em;
 }

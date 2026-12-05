@@ -1,4 +1,5 @@
 import { defaultSchema, type Options as SanitizeOptions } from 'rehype-sanitize'
+import { katexOptions, type LatexPrefs } from '@/chat/katex-options'
 
 /**
  * 卡 HTML 的显示层安全管线（P2）。
@@ -149,10 +150,12 @@ export const cardSanitizeSchema: SanitizeOptions = {
 
 /* ---------------- markdown → HTML 字符串（酒馆助手卡的消息渲染） ---------------- */
 
-let htmlProc: { run: (md: string) => string } | null = null
+let htmlProc: { key: string; run: (md: string) => string } | null = null
 
-async function getHtmlProc() {
-  if (htmlProc) return htmlProc
+/** 公式开关换了要重建管线（选项在 .use 时就烤进去了），所以缓存按开关取值分桶 */
+async function getHtmlProc(latex?: LatexPrefs) {
+  const key = JSON.stringify(latex ?? null)
+  if (htmlProc && htmlProc.key === key) return htmlProc
   const { unified } = await import('unified')
   const remarkParse = (await import('remark-parse')).default
   const remarkMath = (await import('remark-math')).default
@@ -169,8 +172,8 @@ async function getHtmlProc() {
     .use(rehypeSanitizePlugin, cardSanitizeSchema)
     // KaTeX 必须在 sanitize 之后跑：生成的大量 span / MathML 不在白名单里，
     // 但它们是库自己的输出，可信；跑在前面会被洗成纯文本。
-    .use(rehypeKatex, { strict: false })
-  htmlProc = { run: (md: string) => toHtml(proc.runSync(proc.parse(md))) }
+    .use(rehypeKatex, katexOptions(latex))
+  htmlProc = { key, run: (md: string) => toHtml(proc.runSync(proc.parse(md))) }
   return htmlProc
 }
 
@@ -183,12 +186,12 @@ async function getHtmlProc() {
  */
 export async function markdownToHtml(
   md: string,
-  opts?: { sanitize?: boolean; escapeProtocolTags?: boolean }
+  opts?: { sanitize?: boolean; escapeProtocolTags?: boolean; latex?: LatexPrefs }
 ): Promise<string> {
   const source = opts?.escapeProtocolTags
     ? md.replace(/<(\/?)StatusPlaceHolderImpl(\s*\/?)?>/gi, '&lt;$1StatusPlaceHolderImpl$2&gt;')
     : md
-  const proc = await getHtmlProc()
+  const proc = await getHtmlProc(opts?.latex)
   if (opts?.sanitize === false) {
     const { unified } = await import('unified')
     const remarkParse = (await import('remark-parse')).default
@@ -202,7 +205,7 @@ export async function markdownToHtml(
       .use(remarkMath)
       .use(remarkRehype, { allowDangerousHtml: true })
       .use(rehypeRawPlugin)
-      .use(rehypeKatex, { strict: false })
+      .use(rehypeKatex, katexOptions(opts?.latex))
     return toHtml(rawProc.runSync(rawProc.parse(source)))
   }
   return proc.run(source)

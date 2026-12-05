@@ -1,7 +1,7 @@
 {
   "name": "chat-lite",
   "private": true,
-  "version": "2026.11.30",
+  "version": "2026.12.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -21,7 +21,8 @@
     "evolvecheck": "esbuild scripts/evolvecheck.mjs --bundle --format=esm --platform=node --alias:@=./src --alias:@/chat/pdf-worker=scripts/shims/pdf-worker-node.mjs --external:pdfjs-dist --outfile=workspace/.cache/evolvecheck.mjs --log-level=error && node workspace/.cache/evolvecheck.mjs",
     "cardcase": "esbuild scripts/cardcase.mjs --bundle --format=esm --platform=node --alias:@=./src --outfile=node_modules/.cache/cardcase.mjs --log-level=error && node node_modules/.cache/cardcase.mjs",
     "cardscan": "node scripts/cardscan.mjs",
-    "testcards": "node scripts/make-testcards.mjs"
+    "testcards": "node scripts/make-testcards.mjs",
+    "latexbench": "esbuild scripts/latexbench.mjs --bundle --format=esm --platform=node --target=node20 --alias:@=./src --outfile=node_modules/.cache/latexbench.mjs --log-level=error && node node_modules/.cache/latexbench.mjs"
   },
   "dependencies": {
     "@capacitor-community/sqlite": "^7.0.2",

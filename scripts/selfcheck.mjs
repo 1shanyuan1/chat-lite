@@ -2877,6 +2877,137 @@ ok(mathHtml.includes('katex-display'), '卡片路径保留展示公式的块级�
 const codeHtml = await markdownToHtml(fenceText, { sanitize: true })
 ok(codeHtml.includes(String.raw`\(x\)`) && !codeHtml.includes('class="katex"'), '卡片路径的代码块不渲染公式')
 
+/* ---------------- 卡片重写层：美化包方言 → KaTeX 方言 ---------------- */
+section('美化包卡片重写层')
+
+const { rewriteCardLatex, looksLikeLatexCard } = await import('@/ui/latex')
+
+ok(rewriteCardLatex(String.raw`\scalebox{0.7}{文字}`) === '{文字}', '\\scalebox 剥壳但保留内容')
+ok(
+  !rewriteCardLatex(String.raw`\scalebox{0.7}[0.9]{文字}`).includes('\\scalebox'),
+  '\\scalebox 带可选参数也能剥'
+)
+ok(
+  rewriteCardLatex(String.raw`\fcolorbox{#000}{#fff}{\begin{array}{l}甲\end{array}}`).includes(
+    String.raw`{$\begin{array}{l}甲\end{array}$}`
+  ),
+  'fcolorbox 里的 array 用 $…$ 解锁'
+)
+ok(
+  rewriteCardLatex(String.raw`\fcolorbox{a}{b}{\raisebox{1pt}{\begin{array}{l}x\end{array}}}`).match(/\$/g)
+    ?.length === 4,
+  '嵌套容器逐层解锁（两层 $…$）'
+)
+ok(
+  rewriteCardLatex(String.raw`\begin{array}{l@{\hspace{-1.2cm}}l}甲&乙\end{array}`) ===
+    String.raw`\begin{array}{ll}甲&乙\end{array}`,
+  '列规格里的 @{} 被剥掉'
+)
+const spacedSpec = rewriteCardLatex(String.raw`\begin{array} {@{}c@{}}甲\end{array}`)
+ok(spacedSpec.includes('{c}') && !spacedSpec.includes('@'), '列规格前有空格也能剥')
+ok(rewriteCardLatex(String.raw`\rule{3.5}{0.5}`) === String.raw`\rule{3.5cm}{0.5cm}`, '\\rule 无单位补 cm')
+ok(rewriteCardLatex(String.raw`\rule{1cm}{2pt}`) === String.raw`\rule{1cm}{2pt}`, '\\rule 已有单位不动')
+ok(rewriteCardLatex(String.raw`\rotatebox{20}{文字}`) === '{文字}', '\\rotatebox 降级剥壳')
+ok(
+  rewriteCardLatex(String.raw`\begin{minipage}{0.5\linewidth}文字\end{minipage}`).startsWith(
+    String.raw`\begin{array}{l}`
+  ),
+  'minipage 转成左对齐 array'
+)
+ok(rewriteCardLatex(String.raw`x^2+y^2`) === String.raw`x^2+y^2`, '普通公式不被改写')
+ok(rewriteCardLatex(String.raw`\frac{1}{2}+\sqrt{3}`) === String.raw`\frac{1}{2}+\sqrt{3}`, '普通命令不被改写')
+ok(looksLikeLatexCard(String.raw`\fcolorbox{a}{b}{\begin{array}{l}x\end{array}}`), '整卡形状识别为卡')
+ok(!looksLikeLatexCard(String.raw`\begin{array}{ll}甲&乙\end{array}`), '单纯 array 不当作卡')
+
+const cardInline = String.raw`$\fcolorbox{a}{b}{\begin{array}{l}甲\end{array}}$`
+ok(tex(cardInline).startsWith('$$\n'), '行内包着整卡时升级成展示公式')
+ok(tex(String.raw`$x^2$`) === String.raw`$x^2$`, '普通行内公式不升级')
+ok(tex(tex(cardInline)) === tex(cardInline), '卡片改写幂等')
+
+/* ---------------- 公式开关：宏包 / 自定义宏 / 真图片 ---------------- */
+section('公式开关')
+
+const { parseMacros, katexOptions } = await import('@/chat/katex-options')
+const katex = (await import('katex')).default
+const canRender = (value, options) => {
+  try {
+    katex.renderToString(value, options)
+    return true
+  } catch {
+    return false
+  }
+}
+
+ok(parseMacros(String.raw`{"\\RR": "\\mathbb{R}"}`)['\\RR'] === String.raw`\mathbb{R}`, '自定义宏支持 JSON 写法')
+ok(parseMacros(String.raw`\def\half{\tfrac{1}{2}}`)['\\half'] === String.raw`\tfrac{1}{2}`, '自定义宏支持 \\def 写法')
+ok(
+  parseMacros(String.raw`\newcommand{\half}{\tfrac{1}{2}}`)['\\half'] === String.raw`\tfrac{1}{2}`,
+  '自定义宏支持 \\newcommand 写法'
+)
+ok(Object.keys(parseMacros('这不是宏')).length === 0, '解析不出来的行被跳过')
+ok(katexOptions().macros === undefined, '默认不注入宏')
+ok(katexOptions().maxExpand === 20000, 'maxExpand 提到 20000')
+ok(katexOptions({ shim: true }).macros['\\mbox'] === '\\text', '兼容宏包含 \\mbox')
+ok(canRender(String.raw`\textsf{\blacktriangleleft}`, katexOptions()) === false, '不开宏包时文本模式符号报错')
+ok(
+  canRender(String.raw`\textsf{\blacktriangleleft}`, katexOptions({ shim: true })) === true,
+  '开宏包后文本模式符号可用'
+)
+ok(canRender(String.raw`a\vspace{1em}b`, katexOptions({ shim: true })) === true, '开宏包后 \\vspace 可用')
+ok(
+  canRender(String.raw`\RR`, katexOptions({ macros: String.raw`\def\RR{\mathbb{R}}` })) === true,
+  '自定义宏在渲染时生效'
+)
+
+const trust = katexOptions({ images: true }).trust
+ok(trust({ command: '\\includegraphics', url: 'https://x/y.png' }) === true, '放行 http/https 图片')
+ok(trust({ command: '\\includegraphics', url: 'javascript:alert(1)' }) === false, '拒绝 javascript: 地址')
+ok(trust({ command: '\\href', url: 'https://x' }) === false, '\\href 仍然禁')
+ok(katexOptions().trust === undefined, '默认不放行任何命令')
+
+/* ---------------- 渲染块：围栏里的 HTML / SVG ---------------- */
+section('渲染块')
+
+const { isRenderable, wrapRenderDocument, parseRenderHeight, clampRenderHeight } = await import('@/chat/render-doc')
+
+ok(isRenderable('html', '<div>你好</div>'), '标了 html 的围栏可渲染')
+ok(isRenderable('SVG', '<svg viewBox="0 0 10 10"></svg>'), '语言大小写不敏感')
+ok(isRenderable('xml', '<svg></svg>'), 'xml 也认（SVG 常被标成 xml）')
+ok(!isRenderable('js', 'const a = 1'), 'js 围栏不渲染')
+ok(!isRenderable('python', '<div>x</div>'), '非白名单语言即使含标签也不渲染')
+ok(isRenderable(undefined, '<!doctype html><html><body>hi</body></html>'), '无语言但像完整文档 → 渲染')
+ok(isRenderable(undefined, '<svg width="10"></svg>'), '无语言但以 svg 开头 → 渲染')
+ok(!isRenderable(undefined, 'const ok = a < b'), '无语言且是代码片段 → 不渲染')
+ok(!isRenderable('html', '   '), '空围栏不渲染')
+ok(!isRenderable('html', '<div>' + 'x'.repeat(210000) + '</div>'), '超大围栏不渲染（交给复制键）')
+
+const fragmentDoc = wrapRenderDocument('<div class="card">hi</div>', 'light')
+ok(fragmentDoc.startsWith('<!doctype html>'), '片段被包成完整文档')
+ok(fragmentDoc.includes('name="viewport"'), '注入 viewport')
+ok(fragmentDoc.includes('cl-render-height'), '注入高度上报')
+ok(fragmentDoc.includes('<div class="card">hi</div>'), '原文原样保留')
+ok(!fragmentDoc.includes('getvar') && !fragmentDoc.includes('triggerSlash'), '渲染块不带酒馆桥（安全边界）')
+
+const fullDoc = wrapRenderDocument('<!doctype html><html><head><title>t</title></head><body>x</body></html>')
+ok(fullDoc.match(/<!doctype/gi)?.length === 1, '完整文档不重复加 doctype')
+ok(fullDoc.includes('<title>t</title>'), '完整文档的 head 内容保留')
+ok(fullDoc.indexOf('cl-render-height') < fullDoc.indexOf('<title>'), '上报脚本进 head，跑在文档内容之前')
+
+const darkDoc = wrapRenderDocument('<p>x</p>', 'dark')
+ok(darkDoc.includes('background:#ffffff'), '深色主题下铺白画布（模型写的 HTML 按白底设计）')
+ok(darkDoc.includes('color-scheme:light'), '渲染块内部始终按浅色渲染')
+ok(
+  wrapRenderDocument('<p>x</p>', 'light').includes('background:transparent'),
+  '浅色主题下画布透明，与消息背景连成一片'
+)
+
+ok(parseRenderHeight({ type: 'cl-render-height', height: 320 }) === 320, '解析高度上报')
+ok(parseRenderHeight({ type: 'cl-height', height: 320 }) === null, '不认面板卡的高度消息')
+ok(parseRenderHeight({ type: 'cl-render-height', height: -1 }) === null, '拒绝负数高度')
+ok(parseRenderHeight('nope') === null, '拒绝非对象消息')
+ok(clampRenderHeight(10, 800) === 24, '太矮夹到下限')
+ok(clampRenderHeight(9999, 800) === 800, '太高夹到上限')
+
 /* ---------------- 说明书与更新日志 ---------------- */
 section('说明书与更新日志')
 
@@ -2886,7 +3017,7 @@ ok(MANUAL_SECTIONS.length >= 18, `说明书节数完整（${MANUAL_SECTIONS.leng
 ok(new Set(MANUAL_SECTIONS.map((s) => s.id)).size === MANUAL_SECTIONS.length, '说明书锚点不重复')
 ok(MANUAL_SECTIONS.every((s) => s.title.trim() && s.md.trim().length > 50), '每节都有标题和正文')
 ok(MANUAL_SECTIONS.some((s) => s.id === 'group' && s.md.includes('发言顺序')), '说明书包含群聊入门')
-ok(CHANGELOG.length >= 2 && CHANGELOG[0].version === '2026.11.30.2', '更新日志最新版本正确')
+ok(CHANGELOG.length >= 2 && CHANGELOG[0].version === '2026.12.4.2', '更新日志最新版本正确')
 ok(CHANGELOG[0].items.length >= 8, `最新更新日志足够详细（${CHANGELOG[0].items.length} 条）`)
 
 /* ---------------- 汇总 ---------------- */

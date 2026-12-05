@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useId, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
+import type { PluggableList } from 'unified'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeRaw from 'rehype-raw'
@@ -8,10 +9,12 @@ import rehypeKatex from 'rehype-katex'
 import { applyDisplayRegex } from '@/chat/card-regex'
 import { cleanCardHtml, scopeCss, cardSanitizeSchema, markdownToHtml, splitCardDocument, unwrapCardFence } from '@/chat/card-html'
 import { normalizeLatexDelimiters } from '@/ui/latex'
+import { katexOptions } from '@/chat/katex-options'
+import { useApp } from '@/chat/store'
 import type { SettingDoc } from '@/chat/settings'
 import MessageIframe from '@/ui/MessageIframe'
 import CardFrame from '@/ui/CardFrame'
-import CodeBlock from '@/ui/CodeBlock'
+import FencedBlock, { RenderContext } from '@/ui/FencedBlock'
 
 /**
  * 两套 UI 共用的消息渲染器（App 与 AppNext 原本各有一份逐字重复的定义）。
@@ -31,16 +34,32 @@ export default function Markdown({
   className = 'md text-[16px] leading-[1.75]',
   docs,
   userName = '你',
+  live = false,
 }: {
   content: string
   className?: string
   docs?: SettingDoc[]
   userName?: string
+  /** 这条消息还在流式生成：渲染块等生成完再自动渲染 */
+  live?: boolean
 }) {
   const isCard = Boolean(docs && docs.length > 0)
   const thMode = isCard && (docs ?? []).some((d) => (d.helperScripts?.length ?? 0) > 0)
   const scopeClass = useId().replace(/[^a-zA-Z0-9]/g, '')
   const panelLike = /<(div|table|section|main|iframe|style|bts)\b/i.test(content)
+  // 公式开关走全局配置：设置里改完立刻对所有消息生效（不用重开会话）
+  const latexPrefs = useApp((s) => s.config.latex)
+  /**
+   * 插件数组要稳定：react-markdown 按 props 身份决定要不要重跑整条管线，
+   * 每次渲染都造新数组会让长消息在每次输入时重新解析一遍（宏还要重新解析）。
+   */
+  const rehypePlugins = useMemo<PluggableList>(() => {
+    const katex: PluggableList[number] = [rehypeKatex, katexOptions(latexPrefs)]
+    return isCard ? [rehypeRaw, [rehypeSanitize, cardSanitizeSchema], katex] : [katex]
+  }, [isCard, latexPrefs])
+
+  /** 渲染块上下文：流式状态 + 本消息的自动渲染名额（按内容重建） */
+  const renderCtx = useMemo(() => ({ live, slots: { used: 0 } }), [content, live])
 
   const prepared = useMemo(() => {
     const display = isCard ? unwrapCardFence(applyDisplayRegex(content, docs ?? [], userName, thMode)) : content
@@ -63,7 +82,11 @@ export default function Markdown({
     let alive = true
     void (async () => {
       try {
-        const html = await markdownToHtml(prepared.body, { sanitize: false, escapeProtocolTags: true })
+        const html = await markdownToHtml(prepared.body, {
+          sanitize: false,
+          escapeProtocolTags: true,
+          latex: latexPrefs,
+        })
         if (alive) setThHtml(html)
       } catch {
         if (alive) setThHtml('')
@@ -72,7 +95,7 @@ export default function Markdown({
     return () => {
       alive = false
     }
-  }, [thMode, prepared.body])
+  }, [thMode, prepared.body, latexPrefs])
 
   // 面板脚本消息走 iframe：只把 <bts> 之后的页面放进 srcDoc，正文留在消息里。
   // 否则正文会占满 iframe 窗口，把卡挤出视口（也正是高度失控的来源之一）。
@@ -108,26 +131,24 @@ export default function Markdown({
   const body = (
     <div className={prepared.scopedCss ? `${className} ${scopeClass}` : className}>
       {prepared.scopedCss && <style>{prepared.scopedCss}</style>}
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={
-          isCard
-            ? [rehypeRaw, [rehypeSanitize, cardSanitizeSchema], [rehypeKatex, { strict: false }]]
-            : [[rehypeKatex, { strict: false }]]
-        }
-        components={{
-          /* 超宽表格（长英文表头/单元格）在表内横滚，不撑破消息区 */
-          table: ({ node, ...props }) => (
-            <div className="overflow-x-auto">
-              <table {...props} />
-            </div>
-          ),
-          /* 代码块右上角的复制键 */
-          pre: CodeBlock,
-        }}
-      >
-        {prepared.body}
-      </ReactMarkdown>
+      <RenderContext.Provider value={renderCtx}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={rehypePlugins}
+          components={{
+            /* 超宽表格（长英文表头/单元格）在表内横滚，不撑破消息区 */
+            table: ({ node, ...props }) => (
+              <div className="overflow-x-auto">
+                <table {...props} />
+              </div>
+            ),
+            /* 代码块：复制键 + （HTML/SVG 时）渲染入口 */
+            pre: FencedBlock,
+          }}
+        >
+          {prepared.body}
+        </ReactMarkdown>
+      </RenderContext.Provider>
     </div>
   )
   return isCard && panelLike ? <CardFrame kind="html">{body}</CardFrame> : body

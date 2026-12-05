@@ -46,6 +46,11 @@ export interface ChatConfig {
   }
   /** 消息气泡模式（实验版）：true = 助手回复也用气泡（默认平铺） */
   bubbles?: boolean
+  /**
+   * 无感渲染（实验）：消息里被包进 ```html / ```svg 围栏的内容默认就地渲染，
+   * 沙箱 iframe、无卡片壳、高度跟内容走。关掉之后仍可在代码块上点「渲染」。
+   */
+  immersiveRender?: boolean
   /** 世界书注入预算（token），默认 12000；常驻条目优先，超预算才丢。 */
   worldBudget?: number
   /** 关键词命中的世界书条目上限，默认 40；常驻条目不计入。 */
@@ -105,6 +110,17 @@ export interface ChatConfig {
    * 但画像每轮都注入 system，token 成本也跟着涨。
    */
   memoryBudget?: number
+  /**
+   * LaTeX 公式渲染的额外能力，默认全关（实现见 src/ui/katex-options.ts）：
+   * - shim：内置「美化包兼容宏包」（`\mbox`、`\vspace`、符号类垫片）
+   * - macros：自定义宏，JSON 或一行一个 \def
+   * - images：放行 `\includegraphics` 真图片（仅 http/https）
+   */
+  latex?: {
+    shim?: boolean
+    macros?: string
+    images?: boolean
+  }
   /** 运行时字段：上游自带搜索的参数，不落库 */
   nativeSearch?: NativeSearchPayload
 }

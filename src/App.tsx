@@ -1034,6 +1034,34 @@ function SettingsSheet() {
             ))}
           </div>
           <p className="mt-1.5 text-[10px] leading-relaxed text-neutral-400">点一下立即生效，不用保存。</p>
+
+          <div className="mt-3 border-t border-neutral-100 pt-3">
+            <button
+              className="flex w-full items-center justify-between text-left"
+              onClick={() => saveConfig({ immersiveRender: !config.immersiveRender })}
+            >
+              <span className="min-w-0 pr-2">
+                <span className="block text-xs text-neutral-500">
+                  无感渲染
+                  <span className="ml-1 rounded bg-amber-50 px-1 py-px text-[9px] text-amber-600">实验</span>
+                </span>
+                <span className="mt-0.5 block text-[10px] leading-relaxed text-neutral-400">
+                  消息里标了 html / svg 的代码块直接渲染成内容，不套卡片壳、高度跟内容走。
+                  关掉后仍可在代码块上点「渲染」，再「放大」进全屏。
+                </span>
+              </span>
+              <span
+                className={`shrink-0 rounded-full px-3 py-1 text-[11px] ${
+                  config.immersiveRender ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
+                }`}
+              >
+                {config.immersiveRender ? '已开启' : '已关闭'}
+              </span>
+            </button>
+            <p className="mt-1.5 text-[10px] leading-relaxed text-neutral-400">
+              渲染在沙箱里跑（拿不到账号、存储与 Key），流式生成时不渲染，一条消息最多自动渲染 3 块。
+            </p>
+          </div>
         </div>
 
         <label className="mb-1 block text-xs text-neutral-500">服务商</label>
@@ -1418,6 +1446,54 @@ function SettingsSheet() {
           budget={draft.memoryBudget}
           onBudgetChange={(n) => setDraft({ ...draft, memoryBudget: n })}
         />
+
+        <div className="mb-1 mt-4 border-t border-neutral-100 pt-3 text-xs text-neutral-500">公式</div>
+        <button
+          className="mb-1 flex w-full items-center justify-between rounded-lg border border-neutral-200 px-3 py-2 text-left"
+          onClick={() => instantSave({ latex: { ...draft.latex, shim: !draft.latex?.shim } })}
+        >
+          <span className="min-w-0 pr-2">
+            <span className="block text-sm text-neutral-800">美化包兼容宏包</span>
+            <span className="mt-0.5 block text-[10px] leading-relaxed text-neutral-400">
+              补上 KaTeX 缺的几条命令（\mbox、\vspace、◀ ▶ 之类的符号），画卡时更少红字。
+            </span>
+          </span>
+          <span
+            className={`shrink-0 rounded-full px-3 py-1 text-[11px] ${
+              draft.latex?.shim ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
+            }`}
+          >
+            {draft.latex?.shim ? '已开启' : '已关闭'}
+          </span>
+        </button>
+        <button
+          className="mb-1 flex w-full items-center justify-between rounded-lg border border-neutral-200 px-3 py-2 text-left"
+          onClick={() => instantSave({ latex: { ...draft.latex, images: !draft.latex?.images } })}
+        >
+          <span className="min-w-0 pr-2">
+            <span className="block text-sm text-neutral-800">公式里放真图片</span>
+            <span className="mt-0.5 block text-[10px] leading-relaxed text-neutral-400">
+              放行 \includegraphics（只认 http/https 地址），美化包可以带头像和封面。
+            </span>
+          </span>
+          <span
+            className={`shrink-0 rounded-full px-3 py-1 text-[11px] ${
+              draft.latex?.images ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
+            }`}
+          >
+            {draft.latex?.images ? '已开启' : '已关闭'}
+          </span>
+        </button>
+        <label className="mb-1 mt-2 block text-xs text-neutral-500">自定义宏（可选）</label>
+        <textarea
+          className={`${field} mb-1 h-20 resize-none font-mono text-[11px]`}
+          placeholder={'一行一个，例如：\n\\def\\RR{\\mathbb{R}}\n\\newcommand{\\half}{\\tfrac{1}{2}}'}
+          value={draft.latex?.macros ?? ''}
+          onChange={(e) => setDraft({ ...draft, latex: { ...draft.latex, macros: e.target.value } })}
+        />
+        <p className="mb-3 text-[10px] leading-relaxed text-neutral-400">
+          也支持整段 JSON：{'{"\\RR": "\\mathbb{R}"}'}。写错的行会被跳过，不会影响其它公式。
+        </p>
 
         <p className="mt-3 text-center text-[11px] leading-relaxed text-neutral-400">
           Key 只保存在本机，请求直连你填写的接口，不经过任何中转
@@ -2347,10 +2423,10 @@ export default function App() {
                   config.bubbles ? (
                     /* 气泡模式：助手回复也装进气泡（用户气泡本来就是气泡） */
                     <div className="inline-block max-w-[88%] rounded-2xl rounded-tl-lg bg-neutral-100 px-4 py-3">
-                      <Markdown content={variant.assistant.content} docs={sessionDocs} userName={userName} />
+                      <Markdown content={variant.assistant.content} docs={sessionDocs} userName={userName} live={live} />
                     </div>
                   ) : (
-                    <Markdown content={variant.assistant.content} docs={sessionDocs} userName={userName} />
+                    <Markdown content={variant.assistant.content} docs={sessionDocs} userName={userName} live={live} />
                   )
                 ) : null}
 

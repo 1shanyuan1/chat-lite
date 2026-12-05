@@ -968,6 +968,30 @@ function SettingsSheet() {
               />
             </div>
             <p className="mt-2 text-[12px] leading-relaxed text-neutral-500">点一下立即生效，不用保存。</p>
+
+            <div className="mt-3 border-t border-neutral-100 pt-3">
+              <button
+                className="flex w-full items-center justify-between rounded-2xl border border-neutral-200 px-4 py-3 text-left"
+                onClick={() => saveConfig({ immersiveRender: !config.immersiveRender })}
+              >
+                <span className="min-w-0 pr-2">
+                  <span className="block text-[14px] text-neutral-800">
+                    无感渲染
+                    <span className="ml-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600">实验</span>
+                  </span>
+                  <span className="mt-0.5 block text-[12px] leading-relaxed text-neutral-500">
+                    消息里标了 html / svg 的代码块直接渲染成内容，不套卡片壳、高度跟内容走。
+                    关掉后仍可在代码块上点「渲染」，再「放大」进全屏。
+                  </span>
+                </span>
+                <span className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12px] ${config.immersiveRender ? pillOn : pillOff}`}>
+                  {config.immersiveRender ? '已开启' : '已关闭'}
+                </span>
+              </button>
+              <p className="mt-2 text-[12px] leading-relaxed text-neutral-500">
+                渲染在沙箱里跑（拿不到账号、存储与 Key），流式生成时不渲染，一条消息最多自动渲染 3 块。
+              </p>
+            </div>
           </div>
         </Section>
 
@@ -1258,6 +1282,47 @@ function SettingsSheet() {
           </p>
 
           <MemorySection value={Boolean(draft.longMemory)} onChange={(v) => setDraft({ ...draft, longMemory: v })} />
+        </Section>
+
+        <Section title="公式">
+          <button
+            className="mb-2 flex w-full items-center justify-between rounded-2xl border border-neutral-200 px-4 py-3 text-left"
+            onClick={() => setDraft({ ...draft, latex: { ...draft.latex, shim: !draft.latex?.shim } })}
+          >
+            <span className="min-w-0 pr-2">
+              <span className="block text-[14px] text-neutral-800">美化包兼容宏包</span>
+              <span className="mt-0.5 block text-[12px] leading-relaxed text-neutral-500">
+                补上 KaTeX 缺的几条命令（\mbox、\vspace、◀ ▶ 之类的符号），画卡时更少红字。
+              </span>
+            </span>
+            <span className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12px] ${draft.latex?.shim ? pillOn : pillOff}`}>
+              {draft.latex?.shim ? '已开启' : '已关闭'}
+            </span>
+          </button>
+          <button
+            className="mb-2 flex w-full items-center justify-between rounded-2xl border border-neutral-200 px-4 py-3 text-left"
+            onClick={() => setDraft({ ...draft, latex: { ...draft.latex, images: !draft.latex?.images } })}
+          >
+            <span className="min-w-0 pr-2">
+              <span className="block text-[14px] text-neutral-800">公式里放真图片</span>
+              <span className="mt-0.5 block text-[12px] leading-relaxed text-neutral-500">
+                放行 \includegraphics（只认 http/https 地址），美化包可以带头像和封面。
+              </span>
+            </span>
+            <span className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12px] ${draft.latex?.images ? pillOn : pillOff}`}>
+              {draft.latex?.images ? '已开启' : '已关闭'}
+            </span>
+          </button>
+          <label className="mb-1.5 block text-[12px] text-neutral-500">自定义宏（可选）</label>
+          <textarea
+            className={`${fieldArea} mb-1 h-20 resize-none font-mono text-[12px]`}
+            placeholder={'一行一个，例如：\n\\def\\RR{\\mathbb{R}}\n\\newcommand{\\half}{\\tfrac{1}{2}}'}
+            value={draft.latex?.macros ?? ''}
+            onChange={(e) => setDraft({ ...draft, latex: { ...draft.latex, macros: e.target.value } })}
+          />
+          <p className="mb-2 text-[12px] leading-relaxed text-neutral-500">
+            也支持整段 JSON：{'{"\\RR": "\\mathbb{R}"}'}。写错的行会被跳过，不会影响其它公式。
+          </p>
         </Section>
 
         <button
@@ -2024,10 +2089,10 @@ export default function AppNext() {
                   bubbleMode ? (
                     /* 气泡模式：助手回复也装进气泡（用户气泡本来就是气泡） */
                     <div className="inline-block max-w-[88%] rounded-2xl rounded-tl-lg bg-neutral-100 px-4 py-3">
-                      <Markdown content={variant.assistant.content} docs={sessionDocs} userName={userName} />
+                      <Markdown content={variant.assistant.content} docs={sessionDocs} userName={userName} live={live} />
                     </div>
                   ) : (
-                    <Markdown content={variant.assistant.content} docs={sessionDocs} userName={userName} />
+                    <Markdown content={variant.assistant.content} docs={sessionDocs} userName={userName} live={live} />
                   )
                 ) : null}
 

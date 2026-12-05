@@ -9,6 +9,8 @@
 - 酒馆生态：卡内正则脚本、HTML 面板、快捷回复、变量与状态栏、深度注入、TavernHelper API 与事件、助手脚本
 - 多服务商与模型、三种联网搜索、附件解析（PDF / Office / 压缩包）、辅助识图
 - Markdown 渲染：LaTeX 公式（`$…$` / `$$…$$` / `\(…\)` / `\[…\]`）用 KaTeX 本地渲染，离线可用；代码块右上角一键复制
+- 代码块渲染（实验）：`html` / `svg` 围栏可一键渲染成内容（沙箱 iframe、无桥、高度跟内容走、可全屏），设置里开「无感渲染」后默认渲染、破出气泡到消息区满宽
+- 美化包画卡：渲染前把「DeepSeek 客户端方言」翻译成 KaTeX 方言（`\scalebox` 剥壳、文本模式 array 解锁、`@{}` 列规格剥除、`\rule` 补单位），309 条真实美化包语料可渲染比例 42% → 93%；设置里可选兼容宏包与 `\includegraphics` 真图片，见 [docs/latex-dialect.md](docs/latex-dialect.md)
 - 多版本与分支树、压缩续接、会话搜索、完整导入导出
 - 数据只存本机；应用内「关于 → 使用说明书」有面向新手的完整引导，「更新日志」按版本记录
 
@@ -18,7 +20,9 @@
 npm install
 npm run dev        # 浏览器调试
 npm run build      # 类型检查 + 打包
-npm run selfcheck  # 离线自检（860+ 条断言，不联网）
+npm run selfcheck  # 离线自检（920+ 条断言，不联网）
+npm run latexbench # 美化包语料压测：309 条真实用例跑真实渲染管线，看能渲染多少（CORPUS=路径 可换语料）
+# 渲染块调试页：npm run dev 后开 http://localhost:5173/render-test.html（?off=1 看按钮形态 / ?act=full 看全屏 / ?theme=dark 看深色）
 npm run livecheck  # 真实接口联调，需 API_KEY=sk-xxx
 npm run taverncheck # 酒馆模式全流程：导入角色卡 → 开场白 → 三轮对话，需 CARD=路径 API_KEY=sk-xxx
 npm run tavernsweep # 多卡巡检：一次跑多张卡，横向比对解析与注入，需 API_KEY=sk-xxx
@@ -40,6 +44,7 @@ npm run apk:debug  # 出 debug APK
 ## 文档
 
 - **应用内**：设置 → 关于 → 使用说明书（新手引导与各功能详解）、更新日志（按版本记录）
+- [Chat Lite 的 KaTeX 方言](docs/latex-dialect.md) —— 接受哪些写法、把美化包源码改写成什么、明确不做什么、三个开关与实测数据
 - [思考强度：各家方言对照](docs/reasoning-effort.md) —— 各服务商的开关与档位字段、现有实现的偏差、适配方向
 - [UI 设计评审](docs/ui-design-review.md) —— 按平面设计四原则诊断当前版本「为什么不够有序好看」，附量化证据与优先级建议（只诊断，未改动）
 - [UI 实验版](src/ui-next/README.md) —— 落地评审建议的独立重设计版本，`npm run dev` 后开 `/ui-next.html` 与正式版对照；不进生产构建，不影响正式版

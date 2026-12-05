@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      渲染块调试页（只在 dev 生效）：
+      npm run build 不会打包这个文件（vite 只认 index.html），APK 里也没有。
+      npm run dev 后打开 http://localhost:5173/render-test.html
+        ?off=1       关掉无感渲染，看「渲染 / 复制」按钮与点开后的效果
+        ?act=full    自动点「渲染」再点「放大」，看全屏预览
+        ?theme=dark  深色主题（渲染块铺白画布）
+        ?bubbles=0   平铺模式（不做破出气泡的横向扩展）
+      页面只改内存里的 config，不写 localStorage，不会动你的真实设置。
+    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chat Lite · 渲染块调试</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/dev/render-test.tsx"></script>
+  </body>
+</html>
