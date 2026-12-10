@@ -1,7 +1,10 @@
 import type { ProtocolSetting } from './protocol'
 import type { AdapterId } from './reasoning/types'
 
-export type ProviderGroup = '聚合平台' | '国内厂商' | '海外厂商' | '本地 / 自建'
+export type ProviderGroup = '聚合平台' | '国内厂商' | '海外厂商' | '本地 / 自建' | '我的服务商'
+
+/** 用户自己添加的服务商：不属于内置分组，永远显示在列表最上面 */
+export const CUSTOM_GROUP: ProviderGroup = '我的服务商'
 
 export interface Provider {
   id: string
@@ -310,9 +313,42 @@ export const PROVIDERS: Provider[] = [
 
 export const PROVIDER_GROUPS: ProviderGroup[] = ['聚合平台', '国内厂商', '海外厂商', '本地 / 自建']
 
-export function findProvider(baseUrl: string): Provider | undefined {
-  const target = baseUrl.trim().replace(/\/+$/, '').toLowerCase()
-  return PROVIDERS.find((p) => p.baseUrl.toLowerCase() === target)
+/** 比对地址时的归一化：去空白、去尾部斜杠、小写 */
+export function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * 按地址找服务商。`extra` 放用户自己添加的那些——
+ * 地址撞上内置的仍然算内置，避免同一地址出现两条、能力判定也保持一致。
+ */
+export function findProvider(baseUrl: string, extra?: Provider[]): Provider | undefined {
+  const target = normalizeBaseUrl(baseUrl)
+  if (!target) return undefined
+  return [...PROVIDERS, ...(extra ?? [])].find((p) => normalizeBaseUrl(p.baseUrl) === target)
+}
+
+/**
+ * 造一条自定义服务商。思考方言不单独问用户：
+ * 认不出的网关就是 openai-effort，与内置网关预设的兜底一致。
+ */
+export function makeCustomProvider(input: {
+  label: string
+  baseUrl: string
+  protocol: ProtocolSetting
+  model?: string
+}): Provider {
+  const baseUrl = input.baseUrl.trim().replace(/\/+$/, '')
+  const host = baseUrl.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+  return {
+    id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    label: input.label.trim() || host || '自定义服务商',
+    group: CUSTOM_GROUP,
+    baseUrl,
+    protocol: input.protocol,
+    model: input.model?.trim() || undefined,
+    reasoning: 'openai-effort',
+  }
 }
 
 export const PROVIDER_LABEL_CUSTOM = '自定义'

@@ -29,7 +29,7 @@ export function listProviders(config: ChatConfig): ProviderRef[] {
     if (seen.has(key)) return
     seen.set(key, {
       baseUrl: base,
-      label: findProvider(base)?.label ?? PROVIDER_LABEL_CUSTOM,
+      label: findProvider(base, config.customProviders)?.label ?? PROVIDER_LABEL_CUSTOM,
       apiKey,
       current: sameBase(base, currentBase),
     })

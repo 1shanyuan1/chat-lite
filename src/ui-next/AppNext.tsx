@@ -6,7 +6,15 @@ import { fetchModels, loadCachedModels, type ModelInfo } from '@/chat/models'
 import { resolveProtocol, type ProtocolSetting } from '@/chat/protocol'
 import { labelOf, reasoningEfforts, supportsTemperature } from '@/chat/reasoning'
 import { BUILTIN_PACKS, findPack } from '@/chat/packs'
-import { findProvider, PROVIDER_GROUPS, PROVIDERS, PROVIDER_LABEL_CUSTOM, type Provider } from '@/chat/providers'
+import {
+  CUSTOM_GROUP,
+  findProvider,
+  makeCustomProvider,
+  PROVIDER_GROUPS,
+  PROVIDERS,
+  PROVIDER_LABEL_CUSTOM,
+  type Provider,
+} from '@/chat/providers'
 import {
   compressThreshold,
   estimateTokens,
@@ -595,23 +603,185 @@ function AnswerMeta({
   )
 }
 
-function ProviderPicker({ current, onPick }: { current?: Provider; onPick: (p: Provider) => void }) {
+/** 新增自定义服务商时的空白表单 */
+const EMPTY_CUSTOM_FORM = {
+  label: '',
+  baseUrl: '',
+  protocol: 'auto' as ProtocolSetting,
+  model: '',
+}
+
+function ProviderPicker({
+  current,
+  custom,
+  onPick,
+  onAdd,
+  onRemove,
+}: {
+  current?: Provider
+  custom: Provider[]
+  onPick: (p: Provider) => void
+  onAdd: (p: Provider) => void
+  onRemove: (id: string) => void
+}) {
   const [query, setQuery] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [form, setForm] = useState(EMPTY_CUSTOM_FORM)
+  const [error, setError] = useState<string | null>(null)
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return PROVIDERS
-    return PROVIDERS.filter((p) => p.label.toLowerCase().includes(q) || p.baseUrl.toLowerCase().includes(q))
-  }, [query])
+    const all = [...custom, ...PROVIDERS]
+    if (!q) return all
+    return all.filter((p) => p.label.toLowerCase().includes(q) || p.baseUrl.toLowerCase().includes(q))
+  }, [query, custom])
+
+  const mine = filtered.filter((p) => p.group === CUSTOM_GROUP)
+
+  const submit = () => {
+    const baseUrl = form.baseUrl.trim()
+    if (!baseUrl) {
+      setError('先填 API 地址')
+      return
+    }
+    if (!/^https?:\/\//i.test(baseUrl)) {
+      setError('地址要以 http:// 或 https:// 开头')
+      return
+    }
+    if (findProvider(baseUrl, custom)) {
+      setError('这个地址已经在列表里了')
+      return
+    }
+    onAdd(makeCustomProvider(form))
+    setForm(EMPTY_CUSTOM_FORM)
+    setAdding(false)
+    setError(null)
+  }
 
   return (
     <div>
+      {!adding && (
+        <button
+          className="mb-2 flex w-full items-center gap-1.5 rounded-2xl border border-dashed border-neutral-300 px-4 py-2.5 text-left text-[12px] text-neutral-600"
+          onClick={() => {
+            setAdding(true)
+            setError(null)
+          }}
+        >
+          <span className="text-[14px] leading-none">＋</span>
+          增加自定义服务商
+        </button>
+      )}
+
+      {adding && (
+        <div className="mb-2 rounded-2xl border border-neutral-200 bg-neutral-50 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[12px] text-neutral-500">自定义服务商</span>
+            <button
+              className="text-[12px] text-neutral-500"
+              onClick={() => {
+                setAdding(false)
+                setError(null)
+              }}
+            >
+              取消
+            </button>
+          </div>
+          <input
+            className={`${field} mb-2`}
+            placeholder="名称，如 公司网关（留空则用域名）"
+            value={form.label}
+            onChange={(e) => setForm({ ...form, label: e.target.value })}
+            autoFocus
+          />
+          <input
+            className={`${field} mb-2`}
+            placeholder="API 地址，如 https://api.example.com/v1"
+            value={form.baseUrl}
+            onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submit()
+            }}
+          />
+          <input
+            className={`${field} mb-2`}
+            placeholder="默认模型（可留空，之后点模型列表再选）"
+            value={form.model}
+            onChange={(e) => setForm({ ...form, model: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submit()
+            }}
+          />
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {(
+              [
+                ['auto', '自动识别'],
+                ['openai', 'OpenAI 兼容'],
+                ['anthropic', 'Anthropic'],
+                ['gemini', 'Gemini'],
+              ] as Array<[ProtocolSetting, string]>
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                className={`rounded-full border px-3 py-1 text-[12px] ${
+                  form.protocol === value
+                    ? 'border-neutral-900 bg-neutral-900 text-white'
+                    : 'border-neutral-200 bg-white text-neutral-600'
+                }`}
+                onClick={() => setForm({ ...form, protocol: value })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {error && <p className="mb-2 text-[12px] text-rose-500">{error}</p>}
+          <button
+            className="h-9 w-full rounded-full bg-neutral-900 text-[13px] text-white disabled:opacity-40"
+            disabled={!form.baseUrl.trim()}
+            onClick={submit}
+          >
+            添加并切换
+          </button>
+        </div>
+      )}
+
       <input
         className={`${field} mb-2`}
-        placeholder={`搜索服务商（共 ${PROVIDERS.length} 家）`}
+        placeholder={`搜索服务商（共 ${PROVIDERS.length + custom.length} 家）`}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
       <div className="max-h-64 overflow-y-auto rounded-2xl border border-neutral-200">
+        {mine.length > 0 && (
+          <div>
+            <div className="bg-neutral-50 px-3 py-1.5 text-[12px] text-neutral-500">{CUSTOM_GROUP}</div>
+            {mine.map((p) => {
+              const active = p.id === current?.id
+              return (
+                <div
+                  key={p.id}
+                  className={`flex items-stretch ${active ? 'bg-neutral-900 text-white' : 'text-neutral-700'}`}
+                >
+                  <button
+                    className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2.5 text-left"
+                    onClick={() => onPick(p)}
+                  >
+                    <span className="truncate text-[14px]">{p.label}</span>
+                    <span className={`shrink-0 text-[12px] ${active ? 'text-white/60' : 'text-neutral-400'}`}>
+                      {p.protocol === 'anthropic' || p.protocol === 'gemini' ? p.protocol : hostOf(p.baseUrl)}
+                    </span>
+                  </button>
+                  <button
+                    className={`shrink-0 px-3 text-[12px] ${active ? 'text-white/60' : 'text-neutral-400'}`}
+                    onClick={() => onRemove(p.id)}
+                  >
+                    删除
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
         {PROVIDER_GROUPS.map((group) => {
           const items = filtered.filter((p) => p.group === group)
           if (items.length === 0) return null
@@ -876,7 +1046,7 @@ function SettingsSheet() {
   const [error, setError] = useState<string | null>(null)
   const [providerOpen, setProviderOpen] = useState(false)
 
-  const provider = findProvider(draft.baseUrl)
+  const provider = findProvider(draft.baseUrl, draft.customProviders)
   const protocol = resolveProtocol(draft.protocol, draft.baseUrl)
   const canListModels = provider?.supportsModelList !== false
 
@@ -895,13 +1065,38 @@ function SettingsSheet() {
     }
   }
 
-  const applyProvider = (next: ChatConfig) => {
+  const applyProvider = (next: ChatConfig, autoLoad = true) => {
     setDraft(next)
     const cached = loadCachedModels(next.baseUrl, resolveProtocol(next.protocol, next.baseUrl))
     setModels(cached ?? [])
-    const target = findProvider(next.baseUrl)
+    if (!autoLoad) return
+    const target = findProvider(next.baseUrl, next.customProviders)
     if (target?.supportsModelList === false) return
     if (!cached && draft.apiKey) void load(next)
+  }
+
+  /** 新加一条自定义服务商：存进设置并直接切过去（刚填的地址先不拉模型） */
+  const addCustomProvider = (p: Provider) => {
+    const others = (draft.customProviders ?? []).filter(
+      (it) => it.baseUrl.toLowerCase() !== p.baseUrl.toLowerCase()
+    )
+    const next: ChatConfig = {
+      ...draft,
+      customProviders: [...others, p],
+      baseUrl: p.baseUrl,
+      protocol: p.protocol,
+      model: p.model ?? '',
+    }
+    applyProvider(next, false)
+    saveConfig(next)
+  }
+
+  /** 只从列表里摘掉，不动已填的地址和 Key */
+  const removeCustomProvider = (id: string) => {
+    const rest = (draft.customProviders ?? []).filter((p) => p.id !== id)
+    const next: ChatConfig = { ...draft, customProviders: rest.length ? rest : undefined }
+    setDraft(next)
+    saveConfig(next)
   }
 
   useEffect(() => {
@@ -917,7 +1112,7 @@ function SettingsSheet() {
     setProviderOpen(false)
     const cached = loadCachedModels(config.baseUrl, resolveProtocol(config.protocol, config.baseUrl))
     setModels(cached ?? [])
-    const current = findProvider(config.baseUrl)
+    const current = findProvider(config.baseUrl, config.customProviders)
     if (current?.supportsModelList !== false && !cached && config.apiKey) void load(config)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsOpen, config])
@@ -1009,7 +1204,12 @@ function SettingsSheet() {
             <div className="mb-3">
               <ProviderPicker
                 current={provider}
-                onPick={(p: Provider) => applyProvider({ ...draft, baseUrl: p.baseUrl, protocol: p.protocol, model: p.model ?? '' })}
+                custom={draft.customProviders ?? []}
+                onPick={(p: Provider) =>
+                  applyProvider({ ...draft, baseUrl: p.baseUrl, protocol: p.protocol, model: p.model ?? '' })
+                }
+                onAdd={addCustomProvider}
+                onRemove={removeCustomProvider}
               />
             </div>
           )}
@@ -1391,7 +1591,7 @@ function Composer({ meter, opening }: { meter?: React.ReactNode; opening?: strin
   const searchMode = resolveSearchMode(config)
   const searchSource = resolveSearchSource(config)
   const visionReady = Boolean(resolveVisionTarget(config))
-  const searchStatuses = searchModeStatuses(config, protocol, findProvider(config.baseUrl)?.id)
+  const searchStatuses = searchModeStatuses(config, protocol, findProvider(config.baseUrl, config.customProviders)?.id)
   const activeSearch = searchStatuses.find((status) => status.id === searchMode) ?? searchStatuses[0]
   const searchLabel = searchMode === 'off' ? '联网' : (activeSearch?.label ?? '联网').replace(' · 推荐', '')
 

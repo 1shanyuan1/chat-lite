@@ -1,6 +1,7 @@
 import { platform } from '@/platform'
 import { buildChatRequest, resolveProtocol, type ProtocolSetting, type WireMessage, type WireTool } from './protocol'
 import type { NativeSearchPayload } from './native-search'
+import type { Provider } from './providers'
 import { parseStream, type Delta } from './sse'
 
 export interface ChatConfig {
@@ -99,6 +100,11 @@ export interface ChatConfig {
   searchModel?: AuxiliaryModel
   /** 用过的服务商 Key（baseUrl → key），供辅助模型挑选 */
   credentials?: Record<string, string>
+  /**
+   * 用户自己添加的服务商，随设置一起落本机（localStorage）。
+   * 只是地址/协议/默认模型的名片——Key 仍走 credentials，不复制一份。
+   */
+  customProviders?: Provider[]
   /**
    * 长记忆：只在极简模式下生效。
    * 打开后模型能读写本机记忆文件，界面上只显示成品回答。
