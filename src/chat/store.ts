@@ -71,6 +71,14 @@ import { applyUpdateVariables, expandVarMacros } from './variables'
 import { fireThEvent, fireThEventAsync, TH_EVENTS } from './th-events'
 import { buildPrompt, type PromptInput } from './prompt/build'
 import {
+  SANDBOX_CREATE_TOOL,
+  SANDBOX_NO_PROJECT_BRIEF,
+  SANDBOX_TOOLS,
+  createSandboxViaTool,
+  runSandboxTool,
+  sandboxBrief,
+} from './sandbox-tools'
+import {
   UPDATE_SETTING_TOOL,
   applySettingUpdate,
   describeUpdate,
@@ -103,6 +111,8 @@ import {
 } from './tokens'
 
 const CONFIG_KEY = 'cl.config'
+/** 上次在改的作品：进创造模式自动接上，不用每次去列表里找 */
+const SANDBOX_LAST_KEY = 'cl.sandbox.last'
 const draftKey = (sessionId: string | null) => `cl.draft.${sessionId ?? 'new'}`
 
 const defaultConfig: ChatConfig = {
@@ -239,8 +249,26 @@ interface AppState {
   toolStatus: string | null
   drawerOpen: boolean
   /** 抽屉打开时看哪个 tab；提到 store 里是为了让演示壳能直接落到「寄存区」 */
-  drawerTab: 'chats' | 'chars'
-  setDrawerTab: (tab: 'chats' | 'chars') => void
+  drawerTab: 'chats' | 'chars' | 'sandbox'
+  setDrawerTab: (tab: 'chats' | 'chars' | 'sandbox') => void
+  /** 正在看的沙盒项目；非空时盖一层全屏作品页（放在 store 里，抽屉关掉也不丢） */
+  sandboxProjectId: string | null
+  /** 作品页是否打开。关掉作品页不清 projectId——它同时是「模型这条对话在改哪个作品」的作用域 */
+  sandboxOpen: boolean
+  /** 工具改过文件后加一，作品页据此重新读盘 */
+  sandboxRevision: number
+  /**
+   * 预览最近报的错。下一轮请求会把它回喂给模型——用户只要说「修一下」，
+   * 模型就知道错在哪，不用让他复制红条。
+   */
+  sandboxErrors: string[]
+  reportSandboxError: (text: string) => void
+  clearSandboxErrors: () => void
+  openSandbox: (id: string) => void
+  closeSandbox: () => void
+  /** 作品被删掉时用：连作用域一起清，免得工具还指着一个不存在的项目 */
+  clearSandbox: () => void
+  bumpSandbox: () => void
   settingsOpen: boolean
   draft: string
   /** 演示用：非空时「查看记忆」显示这份数据，不碰真实存储 */
@@ -513,9 +541,43 @@ export const useApp = create<AppState>()((set, get) => {
       if (get().sessions.length > 1) toolList.push(CHAT_SEARCH_TOOL)
     }
     if (evolution) toolList.push(UPDATE_SETTING_TOOL)
+
+    // 创造模式：当前作品就是工具的作用域。开关关掉、或不在极简模式，就当没有这回事。
+    const creative = Boolean(get().config.creativeMode) && pack.id === 'minimal'
+    let sandboxBlock = ''
+    if (creative) {
+      // 建作品永远可用：没有作品时它就是唯一能干的事
+      toolList.push(SANDBOX_CREATE_TOOL)
+      const sandboxProjectId = get().sandboxProjectId
+      const project = sandboxProjectId
+        ? (await getRepo().listSandboxProjects()).find((p) => p.id === sandboxProjectId)
+        : undefined
+      if (project) {
+        const sandboxFiles = await getRepo().listSandboxFiles(project.id)
+        sandboxBlock = sandboxBrief(project.name, project.entry, sandboxFiles)
+        toolList.push(...SANDBOX_TOOLS)
+      } else {
+        // 没作品时也要说话：否则模型会把整页代码贴进聊天
+        sandboxBlock = SANDBOX_NO_PROJECT_BRIEF
+      }
+    }
+    const sandboxOn = toolList.some((tool) => tool.name.startsWith('sandbox_'))
+
+    // 预览报的错回喂给模型：用户只要说「修一下」，它就能看见错在哪。
+    // 行号是拼装后的 srcdoc，对不上文件，得说清楚。
+    if (sandboxOn && get().sandboxErrors.length > 0) {
+      const errors = get().sandboxErrors
+      sandboxBlock +=
+        '\n\n【预览报错】上一次预览运行时/加载时报了这些错，先修掉再继续：\n' +
+        errors.map((item) => `- ${item}`).join('\n') +
+        '\n（错误里的行号是拼装后的 srcdoc，不是你文件里的行号；按代码内容定位。修之前先 sandbox_read 确认。）'
+      get().clearSandboxErrors()
+    }
+
     const tools = toolList.length > 0 ? toolList : undefined
-    // 记忆、搜索、设定更新都要调工具，轮次上限得放宽，否则查到一半就断了
-    const maxRounds = longMemory || evolution ? 5 : MAX_TOOL_ROUNDS
+    // 记忆、搜索、设定更新都要调工具，轮次上限得放宽，否则查到一半就断了；
+    // 写作品更费轮次（读、改、再改），给到 10
+    const maxRounds = sandboxOn ? 10 : longMemory || evolution ? 5 : MAX_TOOL_ROUNDS
 
     const profile = longMemory ? await loadProfile() : ''
 
@@ -546,6 +608,7 @@ export const useApp = create<AppState>()((set, get) => {
       memory: longMemory ? memorySystemBlock(profile) : '',
       evolution: evolution ? evolutionSystemBlock() : '',
       pack: pack.systemPrompt,
+      sandbox: sandboxBlock,
       settings: settingBlock,
       entryIndex: evolution && evolvedDoc ? renderEntryIndex(evolvedDoc) : '',
       cast: castBlock,
@@ -619,6 +682,20 @@ export const useApp = create<AppState>()((set, get) => {
     /** 执行一次工具调用；失败也要把错误回传给模型，否则它没法自我纠正 */
     const runTool = async (id: string, name: string, argsJson: string): Promise<ToolCallRecord> => {
       try {
+        if (name === SANDBOX_CREATE_TOOL.name) {
+          const created = await createSandboxViaTool(argsJson)
+          // 建完立刻成为作用域，后面的 write / patch 才有落脚点
+          localStorage.setItem(SANDBOX_LAST_KEY, created.id)
+          set({ sandboxProjectId: created.id })
+          get().bumpSandbox()
+          return { id, name, arguments: argsJson, result: created.text }
+        }
+        if (name.startsWith('sandbox_')) {
+          const result = await runSandboxTool(name, argsJson, get().sandboxProjectId)
+          // 写类操作要让作品页重新读盘；list / read 不用
+          if (name !== 'sandbox_list' && name !== 'sandbox_read') get().bumpSandbox()
+          return { id, name, arguments: argsJson, result }
+        }
         if (name === MEMORY_WRITE_TOOL.name) {
           const result = await runWriteMemory(argsJson, get().config.memoryBudget ?? PROFILE_BUDGET)
           // 画像快满时后台整理一次（合并/淘汰/重组），不阻塞本轮回答
@@ -715,7 +792,11 @@ export const useApp = create<AppState>()((set, get) => {
                   ? '正在回忆…'
                   : call.name === MEMORY_WRITE_TOOL.name
                     ? '正在整理记忆…'
-                    : `正在执行 ${call.name}…`,
+                    : call.name === SANDBOX_CREATE_TOOL.name
+                      ? '正在建作品…'
+                      : call.name.startsWith('sandbox_')
+                        ? '正在改作品…'
+                        : `正在执行 ${call.name}…`,
           })
           const record = await runTool(id, call.name, call.arguments || '{}')
           toolCalls.push(record)
@@ -730,6 +811,29 @@ export const useApp = create<AppState>()((set, get) => {
           ]
         }
         set({ toolStatus: null })
+      }
+
+      // 轮次用满时，模型很可能最后一轮又直接调了工具，一句正文都没说——
+      // 用户看到的是「转了六分钟，什么都没说」。补一次不带工具的请求让它收尾。
+      if (!answer && !controller.signal.aborted && toolCalls.length > 0) {
+        try {
+          let closing = ''
+          for await (const delta of streamChat(
+            [...messages, { role: 'user', content: '用一两句话总结这次改动，不要再调用工具。' }],
+            effectiveConfig,
+            controller.signal
+          )) {
+            if (delta.usage) usage = mergeUsage(usage, delta.usage)
+            if (delta.reasoning) thinking += delta.reasoning
+            if (delta.content) {
+              closing += delta.content
+              answer = closing
+              patchAssistant(turnId, index, { content: answer })
+            }
+          }
+        } catch {
+          /* 收尾失败不影响已经落盘的改动 */
+        }
       }
     } catch (error) {
       const aborted = error instanceof DOMException && error.name === 'AbortError'
@@ -1041,6 +1145,10 @@ export const useApp = create<AppState>()((set, get) => {
     error: null,
     drawerOpen: false,
     drawerTab: 'chats',
+    sandboxProjectId: localStorage.getItem(SANDBOX_LAST_KEY),
+    sandboxOpen: false,
+    sandboxRevision: 0,
+    sandboxErrors: [],
     settingsOpen: false,
     draft: '',
     pendingPromptId: null,
@@ -1145,6 +1253,21 @@ export const useApp = create<AppState>()((set, get) => {
 
     setDrawer: (open) => set({ drawerOpen: open }),
     setDrawerTab: (tab) => set({ drawerTab: tab }),
+    openSandbox: (id) => {
+      localStorage.setItem(SANDBOX_LAST_KEY, id)
+      set({ sandboxProjectId: id, sandboxOpen: true })
+    },
+    closeSandbox: () => set({ sandboxOpen: false }),
+    clearSandbox: () => {
+      localStorage.removeItem(SANDBOX_LAST_KEY)
+      set({ sandboxProjectId: null, sandboxOpen: false })
+    },
+    reportSandboxError: (text) =>
+      set((state) =>
+        state.sandboxErrors.includes(text) ? {} : { sandboxErrors: [...state.sandboxErrors, text].slice(-3) }
+      ),
+    clearSandboxErrors: () => set({ sandboxErrors: [] }),
+    bumpSandbox: () => set({ sandboxRevision: get().sandboxRevision + 1 }),
     setSettings: (open) => set({ settingsOpen: open }),
 
     createFolder(area, name) {

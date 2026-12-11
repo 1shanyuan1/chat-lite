@@ -5,6 +5,82 @@ import type { GroupConfig } from '@/chat/group'
 
 export type Role = 'user' | 'assistant'
 
+/**
+ * 沙盒项目：一个作品 = 一组文件 + 一个入口页。
+ * 项目之间的文件互不可见，模型工具也只能动当前绑定的那一个。
+ */
+export interface SandboxProject {
+  id: string
+  name: string
+  /** 入口文件路径，默认 index.html */
+  entry: string
+  /**
+   * 这个作品单独用的模型与采样参数。
+   * 留空 = 用沙盒列表里那个全局默认；全局也空 = 跟随当前对话。
+   */
+  model?: {
+    baseUrl: string
+    model: string
+    /** 思考档位 id（含 'off'）；空 = 不传，按服务商默认 */
+    reasoning?: string
+    /** 0–2；空 = 0.7 */
+    temperature?: number
+    /** 单次输出上限；空 = 服务商默认 */
+    maxTokens?: number
+  }
+  /** 显式建的空目录：文件路径推导不出来的目录（空文件夹）靠它保留 */
+  folders?: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+/**
+ * 沙盒里的一个文件。表里只存文本；图片、字体这类二进制以 base64 存进 content，
+ * 组装时（src/chat/sandbox.ts）按扩展名转成 data URL。
+ */
+export interface SandboxFile {
+  projectId: string
+  path: string
+  content: string
+  updatedAt: number
+}
+
+/** 作品自己的小状态（记分、待办、上次选的颜色）：键值都是文本，按项目隔离 */
+export interface SandboxKvRow {
+  projectId: string
+  key: string
+  value: string
+}
+
+/** 文件的历史版本：每次写入前把旧内容存一份，每个文件只留最近若干条 */
+export interface SandboxSnapshot {
+  id: string
+  projectId: string
+  path: string
+  content: string
+  createdAt: number
+}
+
+/** 每个文件最多留几版历史（再多也没人翻，还占库） */
+const SNAPSHOTS_PER_FILE = 10
+
+/** 按「项目 + 路径」分组，只留最近 N 版，其余丢掉 */
+function trimSnapshots(list: SandboxSnapshot[]): SandboxSnapshot[] {
+  const groups = new Map<string, SandboxSnapshot[]>()
+  for (const snap of list) {
+    const key = `${snap.projectId}\u0000${snap.path}`
+    const bucket = groups.get(key)
+    if (bucket) bucket.push(snap)
+    else groups.set(key, [snap])
+  }
+  const keep = new Set<string>()
+  for (const bucket of groups.values()) {
+    bucket.sort((a, b) => a.createdAt - b.createdAt)
+    for (const snap of bucket.slice(-SNAPSHOTS_PER_FILE)) keep.add(snap.id)
+  }
+  return list.filter((snap) => keep.has(snap.id))
+}
+
 export interface Session {
   id: string
   title: string
@@ -140,6 +216,41 @@ export interface Repo {
   listMemory(kind?: MemoryKind): Promise<MemoryRecord[]>
   putMemory(record: MemoryRecord): Promise<void>
   deleteMemory(kind?: MemoryKind): Promise<void>
+
+  /* ---- 沙盒（创造模式的作品） ---- */
+  listSandboxProjects(): Promise<SandboxProject[]>
+  /** 建项目时一次带上初始文件，省一轮往返；文件路径由调用方用 starterFiles() 给 */
+  createSandboxProject(
+    name: string,
+    entry: string,
+    files: Array<{ path: string; content: string }>
+  ): Promise<SandboxProject>
+  renameSandboxProject(id: string, name: string): Promise<void>
+  setSandboxEntry(id: string, entry: string): Promise<void>
+  /** 给这个作品单独指定模型与采样参数；传 null 恢复成跟随全局默认 */
+  setSandboxModel(id: string, model: SandboxProject['model'] | null): Promise<void>
+  deleteSandboxProject(id: string): Promise<void>
+  listSandboxFiles(projectId: string): Promise<SandboxFile[]>
+  /** 写文件（有则覆盖），同时把项目的 updatedAt 推到当前时间 */
+  putSandboxFile(projectId: string, path: string, content: string): Promise<void>
+  deleteSandboxFile(projectId: string, path: string): Promise<void>
+  /** 移动 / 重命名文件；目标已存在时返回 false，不覆盖 */
+  moveSandboxFile(projectId: string, from: string, to: string): Promise<boolean>
+  /** 建空目录；已存在返回 false */
+  addSandboxFolder(projectId: string, path: string): Promise<boolean>
+  /** 删空目录；里面还有文件时返回 false */
+  removeSandboxFolder(projectId: string, path: string): Promise<boolean>
+
+  /* ---- 沙盒的键值存储：作品自己的小状态（记分、待办、上次设置） ---- */
+  getSandboxKv(projectId: string, key: string): Promise<string | null>
+  putSandboxKv(projectId: string, key: string, value: string): Promise<void>
+  deleteSandboxKv(projectId: string, key: string): Promise<void>
+
+  /* ---- 文件历史：写入前自动留一版，给「AI 改坏了」兜底 ---- */
+  listSandboxSnapshots(projectId: string, path?: string): Promise<SandboxSnapshot[]>
+  /** 把某个历史版本写回文件（恢复前的当前内容也会再存一版，所以恢复本身可逆） */
+  restoreSandboxSnapshot(projectId: string, snapshotId: string): Promise<boolean>
+
   clearAll(): Promise<void>
 }
 
@@ -214,8 +325,41 @@ export function createLocalRepo(): Repo {
   const SESSIONS = 'cl.sessions'
   const TURNS = 'cl.turns'
   const MEMORY = 'cl.memory'
+  const SANDBOX_PROJECTS = 'cl.sandbox.projects'
+  const SANDBOX_FILES = 'cl.sandbox.files'
+  const SANDBOX_KV = 'cl.sandbox.kv'
+  const SANDBOX_SNAPSHOTS = 'cl.sandbox.snapshots'
 
   const allTurns = () => readJson<ChatTurn[]>(TURNS, [])
+
+  /**
+   * 写文件 + 自动留一版旧内容。
+   * 放在这里而不是各调用方：模型工具、编辑器保存、恢复历史都走同一条路，
+   * 谁都不需要记得「写之前先备份」。
+   */
+  const writeFile = async (projectId: string, path: string, content: string) => {
+    const now = Date.now()
+    const files = readJson<SandboxFile[]>(SANDBOX_FILES, [])
+    const prev = files.find((f) => f.projectId === projectId && f.path === path)
+    if (prev && prev.content !== content) {
+      const existing = readJson<SandboxSnapshot[]>(SANDBOX_SNAPSHOTS, [])
+      // 同一毫秒里写两次时，时间戳会撞车；让 createdAt 单调递增，历史顺序才稳定
+      const lastAt = existing.reduce((max, s) => (s.createdAt > max ? s.createdAt : max), 0)
+      const snapshot: SandboxSnapshot = {
+        id: newId(),
+        projectId,
+        path,
+        content: prev.content,
+        createdAt: Math.max(now, lastAt + 1),
+      }
+      writeJson(SANDBOX_SNAPSHOTS, trimSnapshots([...existing, snapshot]))
+    }
+    writeJson(SANDBOX_FILES, [...files.filter((f) => !(f.projectId === projectId && f.path === path)), { projectId, path, content, updatedAt: now }])
+    writeJson(
+      SANDBOX_PROJECTS,
+      readJson<SandboxProject[]>(SANDBOX_PROJECTS, []).map((p) => (p.id === projectId ? { ...p, updatedAt: now } : p))
+    )
+  }
 
   return {
     async listSessions() {
@@ -351,6 +495,167 @@ export function createLocalRepo(): Repo {
       writeJson(SESSIONS, [])
       writeJson(TURNS, [])
       writeJson(MEMORY, [])
+      writeJson(SANDBOX_PROJECTS, [])
+      writeJson(SANDBOX_FILES, [])
+      writeJson(SANDBOX_KV, [])
+      writeJson(SANDBOX_SNAPSHOTS, [])
+    },
+
+    /* ---- 沙盒 ---- */
+    async listSandboxProjects() {
+      return readJson<SandboxProject[]>(SANDBOX_PROJECTS, []).sort((a, b) => b.updatedAt - a.updatedAt)
+    },
+    async createSandboxProject(name, entry, files) {
+      const now = Date.now()
+      const project: SandboxProject = { id: newId(), name, entry, createdAt: now, updatedAt: now }
+      writeJson(SANDBOX_PROJECTS, [project, ...readJson<SandboxProject[]>(SANDBOX_PROJECTS, [])])
+      const seeded: SandboxFile[] = files.map((f) => ({
+        projectId: project.id,
+        path: f.path,
+        content: f.content,
+        updatedAt: now,
+      }))
+      writeJson(SANDBOX_FILES, [...readJson<SandboxFile[]>(SANDBOX_FILES, []), ...seeded])
+      return project
+    },
+    async renameSandboxProject(id, name) {
+      writeJson(
+        SANDBOX_PROJECTS,
+        readJson<SandboxProject[]>(SANDBOX_PROJECTS, []).map((p) =>
+          p.id === id ? { ...p, name, updatedAt: Date.now() } : p
+        )
+      )
+    },
+    async setSandboxEntry(id, entry) {
+      writeJson(
+        SANDBOX_PROJECTS,
+        readJson<SandboxProject[]>(SANDBOX_PROJECTS, []).map((p) =>
+          p.id === id ? { ...p, entry, updatedAt: Date.now() } : p
+        )
+      )
+    },
+    async setSandboxModel(id, model) {
+      writeJson(
+        SANDBOX_PROJECTS,
+        readJson<SandboxProject[]>(SANDBOX_PROJECTS, []).map((p) =>
+          p.id === id ? { ...p, model: model ?? undefined, updatedAt: Date.now() } : p
+        )
+      )
+    },
+    async deleteSandboxProject(id) {
+      writeJson(
+        SANDBOX_PROJECTS,
+        readJson<SandboxProject[]>(SANDBOX_PROJECTS, []).filter((p) => p.id !== id)
+      )
+      writeJson(
+        SANDBOX_FILES,
+        readJson<SandboxFile[]>(SANDBOX_FILES, []).filter((f) => f.projectId !== id)
+      )
+      writeJson(
+        SANDBOX_KV,
+        readJson<SandboxKvRow[]>(SANDBOX_KV, []).filter((r) => r.projectId !== id)
+      )
+      writeJson(
+        SANDBOX_SNAPSHOTS,
+        readJson<SandboxSnapshot[]>(SANDBOX_SNAPSHOTS, []).filter((s) => s.projectId !== id)
+      )
+    },
+    async listSandboxFiles(projectId) {
+      return readJson<SandboxFile[]>(SANDBOX_FILES, [])
+        .filter((f) => f.projectId === projectId)
+        .sort((a, b) => a.path.localeCompare(b.path))
+    },
+    putSandboxFile: writeFile,
+    async deleteSandboxFile(projectId, path) {
+      writeJson(
+        SANDBOX_FILES,
+        readJson<SandboxFile[]>(SANDBOX_FILES, []).filter((f) => !(f.projectId === projectId && f.path === path))
+      )
+    },
+    async moveSandboxFile(projectId, from, to) {
+      const all = readJson<SandboxFile[]>(SANDBOX_FILES, [])
+      const source = all.find((f) => f.projectId === projectId && f.path === from)
+      if (!source || all.some((f) => f.projectId === projectId && f.path === to)) return false
+      const now = Date.now()
+      writeJson(
+        SANDBOX_FILES,
+        all.map((f) => (f === source ? { ...f, path: to, updatedAt: now } : f))
+      )
+      // 历史跟着文件走，否则移动后「历史」恢复会把文件写回老路径
+      writeJson(
+        SANDBOX_SNAPSHOTS,
+        readJson<SandboxSnapshot[]>(SANDBOX_SNAPSHOTS, []).map((s) =>
+          s.projectId === projectId && s.path === from ? { ...s, path: to } : s
+        )
+      )
+      writeJson(
+        SANDBOX_PROJECTS,
+        readJson<SandboxProject[]>(SANDBOX_PROJECTS, []).map((p) => (p.id === projectId ? { ...p, updatedAt: now } : p))
+      )
+      return true
+    },
+    async addSandboxFolder(projectId, path) {
+      const all = readJson<SandboxProject[]>(SANDBOX_PROJECTS, [])
+      const project = all.find((p) => p.id === projectId)
+      if (!project || (project.folders ?? []).includes(path)) return false
+      writeJson(
+        SANDBOX_PROJECTS,
+        all.map((p) =>
+          p.id === projectId
+            ? { ...p, folders: [...(p.folders ?? []), path], updatedAt: Date.now() }
+            : p
+        )
+      )
+      return true
+    },
+    async removeSandboxFolder(projectId, path) {
+      const all = readJson<SandboxProject[]>(SANDBOX_PROJECTS, [])
+      const project = all.find((p) => p.id === projectId)
+      if (!project || !(project.folders ?? []).includes(path)) return false
+      const occupied =
+        (project.folders ?? []).some((f) => f.startsWith(path + '/')) ||
+        readJson<SandboxFile[]>(SANDBOX_FILES, []).some(
+          (f) => f.projectId === projectId && f.path.startsWith(path + '/')
+        )
+      if (occupied) return false
+      writeJson(
+        SANDBOX_PROJECTS,
+        all.map((p) =>
+          p.id === projectId
+            ? { ...p, folders: (p.folders ?? []).filter((f) => f !== path), updatedAt: Date.now() }
+            : p
+        )
+      )
+      return true
+    },
+    async getSandboxKv(projectId, key) {
+      const row = readJson<SandboxKvRow[]>(SANDBOX_KV, []).find((r) => r.projectId === projectId && r.key === key)
+      return row ? row.value : null
+    },
+    async putSandboxKv(projectId, key, value) {
+      const all = readJson<SandboxKvRow[]>(SANDBOX_KV, []).filter(
+        (r) => !(r.projectId === projectId && r.key === key)
+      )
+      writeJson(SANDBOX_KV, [...all, { projectId, key, value }])
+    },
+    async deleteSandboxKv(projectId, key) {
+      writeJson(
+        SANDBOX_KV,
+        readJson<SandboxKvRow[]>(SANDBOX_KV, []).filter((r) => !(r.projectId === projectId && r.key === key))
+      )
+    },
+    async listSandboxSnapshots(projectId, path) {
+      return readJson<SandboxSnapshot[]>(SANDBOX_SNAPSHOTS, [])
+        .filter((s) => s.projectId === projectId && (!path || s.path === path))
+        .sort((a, b) => b.createdAt - a.createdAt)
+    },
+    async restoreSandboxSnapshot(projectId, snapshotId) {
+      const snapshot = readJson<SandboxSnapshot[]>(SANDBOX_SNAPSHOTS, []).find(
+        (s) => s.id === snapshotId && s.projectId === projectId
+      )
+      if (!snapshot) return false
+      writeFile(projectId, snapshot.path, snapshot.content)
+      return true
     },
   }
 }
@@ -391,6 +696,37 @@ CREATE TABLE IF NOT EXISTS memory (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (kind, key)
 );
+CREATE TABLE IF NOT EXISTS sandbox_projects (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  entry TEXT NOT NULL,
+  model TEXT,
+  folders TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sandbox_files (
+  project_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, path)
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_files_project ON sandbox_files (project_id);
+CREATE TABLE IF NOT EXISTS sandbox_kv (
+  project_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (project_id, key)
+);
+CREATE TABLE IF NOT EXISTS sandbox_snapshots (
+  id TEXT PRIMARY KEY NOT NULL,
+  project_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sandbox_snapshots_file ON sandbox_snapshots (project_id, path, created_at);
 `
 
 export async function createSqliteRepo(): Promise<Repo> {
@@ -400,6 +736,8 @@ export async function createSqliteRepo(): Promise<Repo> {
   await db.open()
   await db.execute(DDL)
   // 老库补列（幂等）
+  await db.execute('ALTER TABLE sandbox_projects ADD COLUMN model TEXT').catch(() => undefined)
+  await db.execute('ALTER TABLE sandbox_projects ADD COLUMN folders TEXT').catch(() => undefined)
   await db.execute("ALTER TABLE turns ADD COLUMN user_text TEXT NOT NULL DEFAULT ''").catch(() => undefined)
   await db.execute("ALTER TABLE turns ADD COLUMN assistant_text TEXT NOT NULL DEFAULT ''").catch(() => undefined)
   await db.execute('ALTER TABLE sessions ADD COLUMN pack_id TEXT').catch(() => undefined)
@@ -419,6 +757,47 @@ export async function createSqliteRepo(): Promise<Repo> {
     active: Number(row.active),
     createdAt: Number(row.created_at),
   })
+
+  /** 写文件 + 自动留一版旧内容；put 与 restore 共用同一条路 */
+  const writeFile = async (projectId: string, path: string, content: string) => {
+    const now = Date.now()
+    const prevRes = await db.query('SELECT content FROM sandbox_files WHERE project_id = ? AND path = ?', [
+      projectId,
+      path,
+    ])
+    const prev = (prevRes.values ?? [])[0] as Record<string, unknown> | undefined
+    if (prev && String(prev.content) !== content) {
+      // 同一毫秒里连着写时时间戳会撞车，让它单调递增，列表顺序才稳定
+      const lastRes = await db.query(
+        'SELECT IFNULL(MAX(created_at), 0) AS last FROM sandbox_snapshots WHERE project_id = ? AND path = ?',
+        [projectId, path]
+      )
+      const lastAt = Number((lastRes.values ?? [])[0]?.last ?? 0)
+      const createdAt = Math.max(now, lastAt + 1)
+      await db.run(
+        'INSERT INTO sandbox_snapshots (id, project_id, path, content, created_at) VALUES (?, ?, ?, ?, ?)',
+        [newId(), projectId, path, String(prev.content), createdAt]
+      )
+      const countRes = await db.query(
+        'SELECT COUNT(*) AS n FROM sandbox_snapshots WHERE project_id = ? AND path = ?',
+        [projectId, path]
+      )
+      const total = Number((countRes.values ?? [])[0]?.n ?? 0)
+      if (total > SNAPSHOTS_PER_FILE) {
+        await db.run(
+          'DELETE FROM sandbox_snapshots WHERE id IN (SELECT id FROM sandbox_snapshots WHERE project_id = ? AND path = ? ORDER BY created_at ASC LIMIT ?)',
+          [projectId, path, total - SNAPSHOTS_PER_FILE]
+        )
+      }
+    }
+    await db.run('INSERT OR REPLACE INTO sandbox_files (project_id, path, content, updated_at) VALUES (?, ?, ?, ?)', [
+      projectId,
+      path,
+      content,
+      now,
+    ])
+    await db.run('UPDATE sandbox_projects SET updated_at = ? WHERE id = ?', [now, projectId])
+  }
 
   return {
     async listSessions() {
@@ -581,10 +960,189 @@ export async function createSqliteRepo(): Promise<Repo> {
       }
       await db.run('DELETE FROM memory WHERE kind = ?', [kind])
     },
+    /* ---- 沙盒 ---- */
+    async listSandboxProjects() {
+      const res = await db.query(
+        'SELECT id, name, entry, model, folders, created_at, updated_at FROM sandbox_projects ORDER BY updated_at DESC'
+      )
+      return (res.values ?? []).map((row: Record<string, unknown>) => {
+        let model: SandboxProject['model']
+        if (row.model) {
+          try {
+            model = JSON.parse(String(row.model)) as SandboxProject['model']
+          } catch {
+            model = undefined
+          }
+        }
+        return {
+          id: String(row.id),
+          name: String(row.name),
+          entry: String(row.entry),
+          model,
+          createdAt: Number(row.created_at),
+          updatedAt: Number(row.updated_at),
+        }
+      })
+    },
+    async createSandboxProject(name, entry, files) {
+      const now = Date.now()
+      const project: SandboxProject = { id: newId(), name, entry, createdAt: now, updatedAt: now }
+      await db.run('INSERT INTO sandbox_projects (id, name, entry, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', [
+        project.id,
+        project.name,
+        project.entry,
+        now,
+        now,
+      ])
+      for (const file of files) {
+        await db.run(
+          'INSERT OR REPLACE INTO sandbox_files (project_id, path, content, updated_at) VALUES (?, ?, ?, ?)',
+          [project.id, file.path, file.content, now]
+        )
+      }
+      return project
+    },
+    async renameSandboxProject(id, name) {
+      await db.run('UPDATE sandbox_projects SET name = ?, updated_at = ? WHERE id = ?', [name, Date.now(), id])
+    },
+    async setSandboxEntry(id, entry) {
+      await db.run('UPDATE sandbox_projects SET entry = ?, updated_at = ? WHERE id = ?', [entry, Date.now(), id])
+    },
+    async setSandboxModel(id, model) {
+      await db.run('UPDATE sandbox_projects SET model = ?, updated_at = ? WHERE id = ?', [
+        model ? JSON.stringify(model) : null,
+        Date.now(),
+        id,
+      ])
+    },
+    async deleteSandboxProject(id) {
+      await db.run('DELETE FROM sandbox_files WHERE project_id = ?', [id])
+      await db.run('DELETE FROM sandbox_kv WHERE project_id = ?', [id])
+      await db.run('DELETE FROM sandbox_snapshots WHERE project_id = ?', [id])
+      await db.run('DELETE FROM sandbox_projects WHERE id = ?', [id])
+    },
+    async listSandboxFiles(projectId) {
+      const res = await db.query(
+        'SELECT project_id, path, content, updated_at FROM sandbox_files WHERE project_id = ? ORDER BY path',
+        [projectId]
+      )
+      return (res.values ?? []).map((row: Record<string, unknown>) => ({
+        projectId: String(row.project_id),
+        path: String(row.path),
+        content: String(row.content),
+        updatedAt: Number(row.updated_at),
+      }))
+    },
+    putSandboxFile: writeFile,
+    async deleteSandboxFile(projectId, path) {
+      await db.run('DELETE FROM sandbox_files WHERE project_id = ? AND path = ?', [projectId, path])
+    },
+    async moveSandboxFile(projectId, from, to) {
+      const source = await db.query('SELECT 1 FROM sandbox_files WHERE project_id = ? AND path = ?', [projectId, from])
+      if (!(source.values ?? []).length) return false
+      const dup = await db.query('SELECT 1 FROM sandbox_files WHERE project_id = ? AND path = ?', [projectId, to])
+      if ((dup.values ?? []).length) return false
+      const now = Date.now()
+      await db.run(
+        'UPDATE sandbox_files SET path = ?, updated_at = ? WHERE project_id = ? AND path = ?',
+        [to, now, projectId, from]
+      )
+      await db.run('UPDATE sandbox_snapshots SET path = ? WHERE project_id = ? AND path = ?', [to, projectId, from])
+      await db.run('UPDATE sandbox_projects SET updated_at = ? WHERE id = ?', [now, projectId])
+      return true
+    },
+    async listSandboxSnapshots(projectId, path) {
+      const res = path
+        ? await db.query(
+            'SELECT id, project_id, path, content, created_at FROM sandbox_snapshots WHERE project_id = ? AND path = ? ORDER BY created_at DESC',
+            [projectId, path]
+          )
+        : await db.query(
+            'SELECT id, project_id, path, content, created_at FROM sandbox_snapshots WHERE project_id = ? ORDER BY created_at DESC',
+            [projectId]
+          )
+      return (res.values ?? []).map((row: Record<string, unknown>) => ({
+        id: String(row.id),
+        projectId: String(row.project_id),
+        path: String(row.path),
+        content: String(row.content),
+        createdAt: Number(row.created_at),
+      }))
+    },
+    async restoreSandboxSnapshot(projectId, snapshotId) {
+      const res = await db.query(
+        'SELECT path, content FROM sandbox_snapshots WHERE id = ? AND project_id = ?',
+        [snapshotId, projectId]
+      )
+      const row = (res.values ?? [])[0] as Record<string, unknown> | undefined
+      if (!row) return false
+      await writeFile(projectId, String(row.path), String(row.content))
+      return true
+    },
+    async addSandboxFolder(projectId, path) {
+      const res = await db.query('SELECT folders FROM sandbox_projects WHERE id = ?', [projectId])
+      const row = (res.values ?? [])[0] as Record<string, unknown> | undefined
+      if (!row) return false
+      let folders: string[] = []
+      try {
+        folders = row.folders ? (JSON.parse(String(row.folders)) as string[]) : []
+      } catch {
+        folders = []
+      }
+      if (folders.includes(path)) return false
+      await db.run('UPDATE sandbox_projects SET folders = ?, updated_at = ? WHERE id = ?', [
+        JSON.stringify([...folders, path]),
+        Date.now(),
+        projectId,
+      ])
+      return true
+    },
+    async removeSandboxFolder(projectId, path) {
+      const res = await db.query('SELECT folders FROM sandbox_projects WHERE id = ?', [projectId])
+      const row = (res.values ?? [])[0] as Record<string, unknown> | undefined
+      let folders: string[] = []
+      try {
+        folders = row?.folders ? (JSON.parse(String(row.folders)) as string[]) : []
+      } catch {
+        folders = []
+      }
+      if (!folders.includes(path)) return false
+      const nested = folders.some((f) => f.startsWith(path + '/'))
+      const files = await db.query(
+        'SELECT 1 FROM sandbox_files WHERE project_id = ? AND path LIKE ? LIMIT 1',
+        [projectId, path + '/%']
+      )
+      if (nested || (files.values ?? []).length) return false
+      await db.run('UPDATE sandbox_projects SET folders = ?, updated_at = ? WHERE id = ?', [
+        JSON.stringify(folders.filter((f) => f !== path)),
+        Date.now(),
+        projectId,
+      ])
+      return true
+    },
+    async getSandboxKv(projectId, key) {
+      const res = await db.query('SELECT value FROM sandbox_kv WHERE project_id = ? AND key = ?', [projectId, key])
+      const row = (res.values ?? [])[0] as Record<string, unknown> | undefined
+      return row ? String(row.value) : null
+    },
+    async putSandboxKv(projectId, key, value) {
+      await db.run('INSERT OR REPLACE INTO sandbox_kv (project_id, key, value) VALUES (?, ?, ?)', [
+        projectId,
+        key,
+        value,
+      ])
+    },
+    async deleteSandboxKv(projectId, key) {
+      await db.run('DELETE FROM sandbox_kv WHERE project_id = ? AND key = ?', [projectId, key])
+    },
     async clearAll() {
       await db.run('DELETE FROM turns')
       await db.run('DELETE FROM sessions')
       await db.run('DELETE FROM memory')
+      await db.run('DELETE FROM sandbox_files')
+      await db.run('DELETE FROM sandbox_kv')
+      await db.run('DELETE FROM sandbox_snapshots')
+      await db.run('DELETE FROM sandbox_projects')
     },
   }
 }

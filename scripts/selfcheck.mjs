@@ -3076,6 +3076,443 @@ ok(parseRenderHeight('nope') === null, '拒绝非对象消息')
 ok(clampRenderHeight(10, 800) === 24, '太矮夹到下限')
 ok(clampRenderHeight(9999, 800) === 800, '太高夹到上限')
 
+/* ---------------- 沙盒 / 项目组装 ---------------- */
+section('沙盒 / 项目组装')
+
+const { bundleProject, normalizePath, resolveRef, starterFiles, formatBytes } = await import('@/chat/sandbox')
+
+ok(normalizePath('index.html') === 'index.html', '路径：普通文件')
+ok(normalizePath('./css/main.css') === 'css/main.css', '路径：去掉开头的 ./')
+ok(normalizePath('/abs.css') === 'abs.css', '路径：去掉开头的 /')
+ok(normalizePath('a/../b.js') === 'b.js', '路径：折叠 ..')
+ok(normalizePath('../x.js') === null, '路径：越出项目根被拒')
+ok(normalizePath('http://a/b.js') === null, '路径：协议地址不算项目内路径')
+ok(normalizePath('a\\b.css') === 'a/b.css', '路径：反斜杠归一成 /')
+ok(normalizePath('') === null, '路径：空字符串被拒')
+ok(normalizePath('a/b/c/d/e/f/g.js') === null, '路径：超过 6 层被拒')
+
+ok(resolveRef('index.html', 'style.css') === 'style.css', '引用：入口同目录')
+ok(resolveRef('pages/about.html', 'a.css') === 'pages/a.css', '引用：按所在目录解析')
+ok(resolveRef('pages/about.html', '/style.css') === 'style.css', '引用：以 / 开头从根算')
+ok(resolveRef('index.html', 'style.css?v=2#top') === 'style.css', '引用：去掉查询与锚点')
+ok(resolveRef('index.html', 'https://cdn/x.js') === null, '引用：外链不参与内联')
+ok(resolveRef('index.html', '#top') === null, '引用：锚点不参与内联')
+
+const sboxFiles = [
+  {
+    projectId: 'p',
+    path: 'index.html',
+    content:
+      '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head>' +
+      '<body><img src="pic.png"><a href="about.html">a</a><script src="app.js"></script></body></html>',
+    updatedAt: 0,
+  },
+  { projectId: 'p', path: 'style.css', content: 'body{background:url(bg.png)}', updatedAt: 0 },
+  { projectId: 'p', path: 'app.js', content: "console.log('</script>')", updatedAt: 0 },
+  { projectId: 'p', path: 'pic.png', content: 'iVBORw0KGgoAAAANSUhEUg==', updatedAt: 0 },
+  { projectId: 'p', path: 'bg.png', content: 'iVBORw0KGgo=', updatedAt: 0 },
+]
+const bundled = bundleProject(sboxFiles, 'index.html')
+ok(bundled.html.includes('<style data-src="style.css">'), '样式表内联成 <style>')
+ok(bundled.html.includes('data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='), '图片内联成 data URL')
+ok(bundled.html.includes('url(data:image/png;base64,iVBORw0KGgo=)'), 'CSS 里的 url() 也换成 data URL')
+ok(bundled.html.includes('<script data-src="app.js">'), '脚本内联成 <script>')
+ok(bundled.html.includes('<\\/script>'), '脚本里的 </script 被转义，不会提前收尾')
+ok(bundled.inlined.includes('style.css') && bundled.inlined.includes('app.js'), '记录已内联的文件')
+ok(bundled.missing.length === 0, '没有缺失引用')
+ok(
+  bundled.warnings.some((w) => w.includes('about.html')),
+  '多页跳转给出警告'
+)
+ok(bundled.html.includes('cl-sandbox-ready'), '注入错误上报脚本')
+ok(
+  !bundleProject(sboxFiles, 'index.html', { reporter: false }).html.includes('cl-sandbox-ready'),
+  '导出模式（reporter:false）不把上报脚本分发给别人'
+)
+ok(
+  bundleProject(sboxFiles, 'index.html', { reporter: false }).html.includes('data-src="app.js"'),
+  '导出模式仍然内联脚本与样式'
+)
+ok(bundled.bytes > 0 && !bundled.oversized, '体积统计正常')
+ok(bundleProject(sboxFiles, 'index.html').html.includes('<img src="data:image/png;base64,'), 'img 标签属性被改写')
+
+const broken = bundleProject(
+  [
+    {
+      projectId: 'p',
+      path: 'index.html',
+      content: '<link rel="stylesheet" href="nope.css"><script src="gone.js"></script><img src="x.png">',
+      updatedAt: 0,
+    },
+  ],
+  'index.html'
+)
+ok(
+  broken.missing.includes('nope.css') && broken.missing.includes('gone.js') && broken.missing.includes('x.png'),
+  '缺失引用全部记录下来'
+)
+
+const noEntry = bundleProject([], 'index.html')
+ok(noEntry.missing.includes('index.html'), '没有入口页时报缺失')
+ok(noEntry.html.includes('还没有入口页'), '没有入口页时给说明页，不是白屏')
+
+const modBundle = bundleProject(
+  [
+    { projectId: 'p', path: 'index.html', content: '<script type="module" src="m.js"></script>', updatedAt: 0 },
+    { projectId: 'p', path: 'm.js', content: 'export const a = 1', updatedAt: 0 },
+  ],
+  'index.html'
+)
+ok(
+  modBundle.warnings.some((w) => w.includes('module')),
+  'module 脚本给出警告（跨文件 import 内联后会失效）'
+)
+
+const starter = bundleProject(
+  starterFiles().map((f) => ({ projectId: 'p', path: f.path, content: f.content, updatedAt: 0 })),
+  'index.html'
+)
+ok(starter.missing.length === 0, '新建项目的起始文件自身没有断链')
+ok(formatBytes(1024) === '1.0 KB', '体积文字：KB')
+ok(formatBytes(3 * 1024 * 1024) === '3.0 MB', '体积文字：MB')
+
+const projectCount = (await repo.listSandboxProjects()).length
+const workspace = await repo.createSandboxProject('测试作品', 'index.html', starterFiles())
+ok((await repo.listSandboxProjects()).length === projectCount + 1, '新建项目进列表')
+ok((await repo.listSandboxFiles(workspace.id)).length === starterFiles().length, '初始文件一次写入')
+await repo.putSandboxFile(workspace.id, 'extra.js', 'x')
+ok((await repo.listSandboxFiles(workspace.id)).length === starterFiles().length + 1, '写文件自动新增')
+await repo.putSandboxFile(workspace.id, 'extra.js', 'y')
+const upserted = await repo.listSandboxFiles(workspace.id)
+ok(
+  upserted.filter((f) => f.path === 'extra.js').length === 1 && upserted.find((f) => f.path === 'extra.js').content === 'y',
+  '同一路径重复写入是覆盖，不是追加'
+)
+await repo.renameSandboxProject(workspace.id, '改名后')
+ok((await repo.listSandboxProjects()).find((p) => p.id === workspace.id)?.name === '改名后', '改名生效')
+await repo.setSandboxEntry(workspace.id, 'style.css')
+ok((await repo.listSandboxProjects()).find((p) => p.id === workspace.id)?.entry === 'style.css', '入口页可切换')
+await repo.deleteSandboxFile(workspace.id, 'extra.js')
+ok(!(await repo.listSandboxFiles(workspace.id)).some((f) => f.path === 'extra.js'), '删单个文件')
+
+await repo.putSandboxKv(workspace.id, 'score', '42')
+ok((await repo.getSandboxKv(workspace.id, 'score')) === '42', '作品 KV：写入后读得到')
+await repo.putSandboxKv(workspace.id, 'score', '43')
+ok((await repo.getSandboxKv(workspace.id, 'score')) === '43', '作品 KV：同键覆盖')
+ok((await repo.getSandboxKv(workspace.id, 'nope')) === null, '作品 KV：不存在的键返回 null')
+await repo.deleteSandboxKv(workspace.id, 'score')
+ok((await repo.getSandboxKv(workspace.id, 'score')) === null, '作品 KV：删除')
+
+await repo.deleteSandboxProject(workspace.id)
+ok(!(await repo.listSandboxProjects()).some((p) => p.id === workspace.id), '删项目')
+ok((await repo.listSandboxFiles(workspace.id)).length === 0, '删项目连带删掉文件')
+
+section('沙盒桥 / 玩具调模型')
+
+const { parseSandboxCommand, withSandboxSdk, SANDBOX_SDK, AI_MAX_MESSAGES } =
+  await import('@/chat/sandbox-bridge')
+const { resolveSandboxTarget, sandboxChatConfig, takeSandboxQuota, resetSandboxLimits } = await import(
+  '@/chat/sandbox-ai'
+)
+
+ok(
+  parseSandboxCommand({ __cl: 'cl-ai', reqId: 'r1', messages: [{ role: 'user', content: 'hi' }] })?.kind === 'ai',
+  '桥：正常的 cl-ai 能被解析'
+)
+ok(parseSandboxCommand({ __cl: 'cl-ai', reqId: 'r1', messages: [] }) === null, '桥：空 messages 被拒')
+ok(
+  parseSandboxCommand({ __cl: 'cl-ai', reqId: 'r1', messages: [{ role: 'user', content: 'x'.repeat(20001) }] }) ===
+    null,
+  '桥：单条超长被拒'
+)
+ok(
+  parseSandboxCommand({
+    __cl: 'cl-ai',
+    reqId: 'r1',
+    messages: Array.from({ length: AI_MAX_MESSAGES + 1 }, () => ({ role: 'user', content: 'x' })),
+  }) === null,
+  '桥：消息条数超上限被拒'
+)
+ok(
+  parseSandboxCommand({ __cl: 'cl-ai', reqId: 'r1', messages: [{ role: 'user', content: 'hi' }], temperature: 99 })
+    ?.temperature === 2,
+  '桥：温度被夹到 2'
+)
+ok(
+  parseSandboxCommand({ __cl: 'cl-kv-get', reqId: 'r1', key: 'score' })?.kind === 'kv-get',
+  '桥：KV 读'
+)
+ok(
+  parseSandboxCommand({ __cl: 'cl-kv-set', reqId: 'r1', key: 'score', value: null })?.kind === 'kv-set',
+  '桥：KV 删除（value=null）'
+)
+ok(parseSandboxCommand({ __cl: 'cl-kv-set', reqId: 'r1', key: 'k'.repeat(200), value: 'v' }) === null, '桥：超长 key 被拒')
+ok(parseSandboxCommand({ __cl: 'cl-nope', reqId: 'r1' }) === null, '桥：不认识的类型被丢')
+ok(
+  parseSandboxCommand({ __cl: 'cl-fs-write', reqId: 'r1', path: 'data/a.json', content: '{}' })?.kind ===
+    'fs-write',
+  '桥：作品可以写数据文件'
+)
+ok(
+  parseSandboxCommand({ __cl: 'cl-fs-write', reqId: 'r1', path: 'index.html', content: 'x' }) === null,
+  '桥：作品不能改自己的 html/css/js'
+)
+ok(
+  parseSandboxCommand({ __cl: 'cl-fs-remove', reqId: 'r1', path: 'data/a.json' })?.kind === 'fs-remove',
+  '桥：作品可以删自己写的文件'
+)
+ok(SANDBOX_SDK.includes('fs: {') && SANDBOX_SDK.includes('cl-fs-write'), 'SDK 里有 fs 通道')
+ok(
+  parseSandboxCommand({ __cl: 'cl-fs-list', reqId: 'r1', prefix: 'photos/' })?.kind === 'fs-list',
+  '桥：作品能列出自己存的文件（相册需要）'
+)
+ok(SANDBOX_SDK.includes('cl-fs-list') && SANDBOX_SDK.includes('cl-fs-list-result'), 'SDK 里有列目录通道')
+ok(
+  parseSandboxCommand({ __cl: 'cl-fs-list', reqId: 'r1', prefix: 'photos/' })?.kind === 'fs-list',
+  '桥：作品能列出自己存的文件（相册需要）'
+)
+ok(SANDBOX_SDK.includes('cl-fs-list') && SANDBOX_SDK.includes('cl-fs-list-result'), 'SDK 里有列目录通道')
+ok(parseSandboxCommand(null) === null, '桥：非对象被丢')
+ok(parseSandboxCommand({ reqId: 'r1' }) === null, '桥：没有 __cl 被丢')
+
+ok(withSandboxSdk('<html><head></head><body></body></html>').includes('window.cl = {'), 'SDK 注入到 head')
+ok(withSandboxSdk('<p>裸片段</p>').includes('window.cl = {'), '没有 head 时也能注入 SDK')
+ok(SANDBOX_SDK.includes('cl-ai') && SANDBOX_SDK.includes('cl-kv-get'), 'SDK 里带 AI 与 KV 两条通道')
+ok(SANDBOX_SDK.includes('window.parent !== window'), 'SDK 能判断自己不在沙盒里（导出的单文件降级）')
+
+const noKeyConfig = { baseUrl: 'https://a.example/v1', apiKey: '', model: 'm', systemPrompt: '' }
+ok(resolveSandboxTarget(noKeyConfig) === null, '玩具模型：没 Key 时解析失败')
+const plainConfig = { ...noKeyConfig, apiKey: 'sk-1' }
+ok(resolveSandboxTarget(plainConfig)?.model === 'm', '玩具模型：留空时跟随当前对话')
+const dedicated = {
+  ...plainConfig,
+  sandboxModel: { enabled: true, baseUrl: '', model: 'toy-model' },
+}
+const target = resolveSandboxTarget(dedicated)
+ok(target?.model === 'toy-model' && target.dedicated, '玩具模型：单独指定后生效')
+const withProjectModel = resolveSandboxTarget(
+  { ...plainConfig, sandboxModel: { enabled: true, baseUrl: '', model: 'global-toy' } },
+  { model: { baseUrl: '', model: 'project-toy' } }
+)
+ok(withProjectModel?.model === 'project-toy', '项目级模型压过全局玩具模型')
+const fallbackToGlobal = resolveSandboxTarget(
+  { ...plainConfig, sandboxModel: { enabled: true, baseUrl: '', model: 'global-toy' } },
+  { model: { baseUrl: '', model: '  ' } }
+)
+ok(fallbackToGlobal?.model === 'global-toy', '项目没选时回落全局玩具模型')
+const withParams = resolveSandboxTarget(plainConfig, {
+  model: { baseUrl: '', model: 'toy', reasoning: 'off', temperature: 0.2, maxTokens: 500 },
+})
+ok(
+  withParams?.reasoning === 'off' && withParams.temperature === 0.2 && withParams.maxTokens === 500,
+  '作品级的思考/温度/输出上限都带进了 target'
+)
+const cfgWithParams = sandboxChatConfig(withParams, { messages: [{ role: 'user', content: 'hi' }] })
+ok(cfgWithParams.reasoningLevel === 'off', '思考选「不思考」时传 off，让适配器翻成 reasoning_effort:none')
+ok(cfgWithParams.temperature === 0.2 && cfgWithParams.maxTokens === 500, '采样参数落到请求配置')
+ok(
+  sandboxChatConfig(withParams, { messages: [], temperature: 1.2 }).temperature === 1.2,
+  '作品代码自己传的温度优先于面板设置'
+)
+const noOwnParams = resolveSandboxTarget(plainConfig, { model: { baseUrl: '', model: '  ' } })
+ok(
+  noOwnParams?.reasoning === undefined && noOwnParams.temperature === undefined,
+  '跟随对话时不搬聊天的采样参数'
+)
+
+const cleanCfg = sandboxChatConfig(target, { messages: [{ role: 'user', content: 'hi' }] })
+ok(cleanCfg.reasoningLevel === undefined && cleanCfg.maxTokens === undefined, '玩具请求不继承思考档位与输出上限')
+ok(cleanCfg.temperature === 0.7, '玩具请求默认温度 0.7')
+ok(cleanCfg.searchMode === 'off' && !cleanCfg.longMemory, '玩具请求关掉搜索与长记忆')
+
+resetSandboxLimits()
+let quotaOk = 0
+for (let i = 0; i < 25; i++) if (takeSandboxQuota('proj-quota').ok) quotaOk++
+ok(quotaOk === 20, `限流：一分钟内只放 20 次（实际 ${quotaOk}）`)
+resetSandboxLimits('proj-quota')
+ok(takeSandboxQuota('proj-quota').ok, '限流：重置后立刻可用')
+
+section('沙盒工具')
+
+const { runSandboxTool, sandboxBrief, SANDBOX_TOOLS, SANDBOX_NO_PROJECT_BRIEF, SANDBOX_CREATE_TOOL, createSandboxViaTool } = await import('@/chat/sandbox-tools')
+ok(
+  SANDBOX_NO_PROJECT_BRIEF.includes('sandbox_create') && SANDBOX_NO_PROJECT_BRIEF.includes('不要'),
+  '没作品时让模型先建作品、别把代码贴聊天里'
+)
+ok(SANDBOX_TOOLS.length === 5, `五个文件工具（实际 ${SANDBOX_TOOLS.length}）`)
+ok(SANDBOX_TOOLS.every((t) => t.name.startsWith('sandbox_')), '工具名都有 sandbox_ 前缀')
+ok(SANDBOX_TOOLS.every((t) => t.description.length > 20), '每个工具都有能看懂的说明')
+
+const toolProject = await repo.createSandboxProject('工具测试', 'index.html', starterFiles())
+const tid = toolProject.id
+
+ok(
+  (await runSandboxTool('sandbox_list', '{}', null, repo)).includes('没有打开的作品'),
+  '没有作品时不炸，给人话'
+)
+const sbListed = await runSandboxTool('sandbox_list', '{}', tid, repo)
+ok(sbListed.includes('index.html（入口页）'), 'list 标出入口页')
+ok(sbListed.includes('style.css'), 'list 列出所有文件')
+
+const sbRead = await runSandboxTool('sandbox_read', '{"path":"app.js"}', tid, repo)
+ok(sbRead.includes('addEventListener'), 'sbRead 拿到文件内容')
+const sbReadMiss = await runSandboxTool('sandbox_read', '{"path":"nope.js"}', tid, repo)
+ok(sbReadMiss.includes('没有 nope.js') && sbReadMiss.includes('index.html'), 'sbRead 不存在时回一份现有文件清单')
+
+const sbWrote = await runSandboxTool('sandbox_write', '{"path":"css/x.css","content":"body{}"}', tid, repo)
+ok(sbWrote.includes('已新建 css/x.css'), 'write 新建带目录的文件')
+ok(
+  (await repo.listSandboxFiles(tid)).some((f) => f.path === 'css/x.css'),
+  'write 真的落库'
+)
+const sbOverwrote = await runSandboxTool('sandbox_write', '{"path":"css/x.css","content":"body{color:red}"}', tid, repo)
+ok(sbOverwrote.includes('已覆盖'), 'write 覆盖已有文件')
+
+const sbPatched = await runSandboxTool(
+  'sandbox_patch',
+  '{"path":"app.js","old":"var count = 0","new":"var count = 1"}',
+  tid,
+  repo
+)
+ok(sbPatched.includes('已替换'), 'patch 替换一处')
+ok(
+  (await repo.listSandboxFiles(tid)).find((f) => f.path === 'app.js').content.includes('var count = 1'),
+  'patch 真的改到文件'
+)
+const sbPatchMiss = await runSandboxTool(
+  'sandbox_patch',
+  '{"path":"app.js","old":"这段原文根本不存在","new":"x"}',
+  tid,
+  repo
+)
+ok(sbPatchMiss.includes('没在 app.js 里找到') && sbPatchMiss.includes('sandbox_read'), 'patch 找不到原文时告诉模型下一步')
+const sbPatchDup = await runSandboxTool(
+  'sandbox_patch',
+  '{"path":"app.js","old":"document","new":"doc"}',
+  tid,
+  repo
+)
+ok(sbPatchDup.includes('出现了') && sbPatchDup.includes('写长一点'), 'patch 多处命中时拒绝并要求更长的原文')
+
+const sbBadPath = await runSandboxTool('sandbox_write', '{"path":"../evil.js","content":"a"}', tid, repo)
+ok(sbBadPath.includes('不合法'), '越界路径被拒')
+const sbNoContent = await runSandboxTool('sandbox_write', '{"path":"empty.js","content":"  "}', tid, repo)
+ok(sbNoContent.includes('content 是空的'), '空内容被拒')
+
+const sbDeleted = await runSandboxTool('sandbox_delete', '{"path":"css/x.css"}', tid, repo)
+ok(sbDeleted.includes('已删除'), 'delete 删除文件')
+ok(!(await repo.listSandboxFiles(tid)).some((f) => f.path === 'css/x.css'), 'delete 真的删掉')
+
+const sbBrief = sandboxBrief('测试作品', 'index.html', [{ path: 'index.html', content: '0123456789' }])
+ok(sbBrief.includes('【当前作品】测试作品'), '摘要带上作品名')
+ok(sbBrief.includes('window.cl.ai') && sbBrief.includes('window.cl.store'), '摘要告诉模型有 AI 与 KV 能力')
+ok(sbBrief.includes('sandbox_patch'), '摘要告诉模型优先用 patch')
+
+await repo.deleteSandboxProject(tid)
+
+section('沙盒文件树与移动')
+const { buildFileTree, countUnder } = await import('@/chat/sandbox-tree')
+const fileTree = buildFileTree([
+  { path: 'index.html' },
+  { path: 'css/main.css' },
+  { path: 'css/theme.css' },
+  { path: 'img/a.png' },
+])
+const cssNode = fileTree.find((n) => n.dir && n.name === 'css')
+ok(cssNode && cssNode.children.length === 2, '文件树：同名目录合并、子文件都在')
+ok(countUnder(cssNode) === 2, '文件树：能数出目录里几个文件')
+ok(fileTree[0].dir, '文件树：目录排在文件前面')
+
+const folderProj = await repo.createSandboxProject('目录测试', 'index.html', starterFiles())
+ok(await repo.addSandboxFolder(folderProj.id, 'assets'), '空目录：能建')
+ok(!(await repo.addSandboxFolder(folderProj.id, 'assets')), '空目录：同名拒绝')
+const treeEmpty = buildFileTree([{ path: 'index.html' }], ['assets'])
+ok(treeEmpty.some((n) => n.dir && n.name === 'assets' && n.children.length === 0), '空目录出现在文件树里')
+await repo.putSandboxFile(folderProj.id, 'assets/a.txt', 'x')
+ok(!(await repo.removeSandboxFolder(folderProj.id, 'assets')), '非空目录：拒绝删除')
+await repo.deleteSandboxFile(folderProj.id, 'assets/a.txt')
+ok(await repo.removeSandboxFolder(folderProj.id, 'assets'), '空目录：能删')
+await repo.deleteSandboxProject(folderProj.id)
+
+
+const moving = await repo.createSandboxProject('移动测试', 'index.html', starterFiles())
+await repo.putSandboxFile(moving.id, 'a.txt', 'v1')
+await repo.putSandboxFile(moving.id, 'a.txt', 'v2')
+ok(await repo.moveSandboxFile(moving.id, 'a.txt', 'docs/a.txt'), '移动：成功写回新路径')
+ok(!(await repo.listSandboxFiles(moving.id)).some((f) => f.path === 'a.txt'), '移动：旧路径消失')
+ok((await repo.listSandboxFiles(moving.id)).some((f) => f.path === 'docs/a.txt'), '移动：新路径有文件')
+ok((await repo.listSandboxSnapshots(moving.id)).some((s) => s.path === 'docs/a.txt'), '移动：历史跟着走（回滚不跑回老地方）')
+ok(!(await repo.moveSandboxFile(moving.id, 'docs/a.txt', 'index.html')), '移动：目标已存在时拒绝覆盖')
+await repo.deleteSandboxProject(moving.id)
+
+section('沙盒 zip 往返')
+const { projectZip, projectZipName } = await import('@/chat/sandbox-export')
+const { importZip } = await import('@/chat/sandbox-import')
+const zipFiles = [
+  { projectId: 'x', path: 'index.html', content: '<!doctype html><link rel="stylesheet" href="s.css"><img src="a.png">', updatedAt: 0 },
+  { projectId: 'x', path: 's.css', content: 'body{color:red}', updatedAt: 0 },
+  { projectId: 'x', path: 'a.png', content: 'iVBORw0KGgo=', updatedAt: 0 },
+]
+const zipBack = importZip(projectZip(zipFiles))
+ok(zipBack.ok && zipBack.entry === 'index.html', 'zip 往返：入口页能认出来')
+ok(zipBack.files.length === 3, 'zip 往返：文件都在')
+ok(
+  zipBack.files.find((f) => f.path === 'a.png')?.content === 'iVBORw0KGgo=',
+  'zip 往返：图片不会被二次 base64'
+)
+ok(zipBack.files.find((f) => f.path === 's.css')?.content === 'body{color:red}', 'zip 往返：文本原样')
+ok(projectZipName('a/b:c') === 'a_b_c.zip', 'zip 文件名清洗掉非法字符')
+const brokenZip = importZip(projectZip([{ projectId: 'x', path: 'index.html', content: '<link rel="stylesheet" href="gone.css">', updatedAt: 0 }]))
+ok(!brokenZip.ok && brokenZip.error.includes('gone.css'), 'zip 里缺引用时拒绝导入，并说缺谁')
+
+ok(SANDBOX_CREATE_TOOL.name === 'sandbox_create', '建作品是单独的工具（不要求已有项目）')
+const made = await createSandboxViaTool('{"name":"新建测试"}', repo)
+ok(made.name === '新建测试' && Boolean(made.id), 'create：建出作品并回 id')
+ok((await repo.listSandboxFiles(made.id)).length === 0, 'create：新项目是空的（不预置骨架）')
+ok(made.text.includes('空的') && made.text.includes('sandbox_write'), 'create：告诉模型接下来写文件')
+ok((await repo.listSandboxProjects()).some((p) => p.id === made.id), 'create：项目进了列表')
+const madeBadEntry = await createSandboxViaTool('{"name":"x","entry":"../evil.html"}', repo)
+ok((await repo.listSandboxProjects()).find((p) => p.id === madeBadEntry.id).entry === 'index.html', 'create：非法入口退回 index.html')
+await repo.deleteSandboxProject(made.id)
+await repo.deleteSandboxProject(madeBadEntry.id)
+
+section('沙盒文件历史')
+
+const histProject = await repo.createSandboxProject('历史测试', 'index.html', starterFiles())
+const hid = histProject.id
+const histOriginal = (await repo.listSandboxFiles(hid)).find((f) => f.path === 'app.js').content
+
+ok((await repo.listSandboxSnapshots(hid)).length === 0, '新建项目还没有历史')
+
+await repo.putSandboxFile(hid, 'app.js', 'var v = 1')
+let histSnaps = await repo.listSandboxSnapshots(hid, 'app.js')
+ok(histSnaps.length === 1, '第一次覆盖留下 1 版历史')
+ok(histSnaps[0].content === histOriginal, '快照存的是被覆盖前的原文')
+
+await repo.putSandboxFile(hid, 'app.js', 'var v = 2')
+histSnaps = await repo.listSandboxSnapshots(hid, 'app.js')
+ok(histSnaps.length === 2 && histSnaps[0].content === 'var v = 1', '第二次覆盖再留一版，新的排前面')
+
+const histRestored = await repo.restoreSandboxSnapshot(hid, histSnaps[0].id)
+ok(
+  histRestored && (await repo.listSandboxFiles(hid)).find((f) => f.path === 'app.js').content === 'var v = 1',
+  '恢复到旧版本真的写回去了'
+)
+ok((await repo.listSandboxSnapshots(hid, 'app.js')).length === 3, '恢复本身也会把当前内容存一版（可以反悔）')
+
+ok((await repo.listSandboxSnapshots(hid, 'index.html')).length === 0, '按路径过滤，别的文件的历史不混进来')
+
+for (let i = 0; i < 12; i++) await repo.putSandboxFile(hid, 'app.js', `var v = ${i + 10}`)
+histSnaps = await repo.listSandboxSnapshots(hid, 'app.js')
+ok(histSnaps.length === 10, `每个文件最多留 10 版（实际 ${histSnaps.length}）`)
+ok(histSnaps[0].content === 'var v = 20', '裁剪留下的是最近的那几版')
+
+await repo.putSandboxFile(hid, 'app.js', 'var v = 21')
+ok((await repo.listSandboxSnapshots(hid, 'app.js')).length === 10, '内容没变不产生空快照')
+
+await repo.deleteSandboxProject(hid)
+ok((await repo.listSandboxSnapshots(hid)).length === 0, '删项目连带删掉历史')
+
 /* ---------------- 说明书与更新日志 ---------------- */
 section('说明书与更新日志')
 

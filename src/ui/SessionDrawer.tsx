@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { exportFilename, sessionToMarkdown } from '@/chat/export'
 import { humanizeError } from '@/chat/errors'
 import { matchSessions } from '@/chat/session-search'
+import { findPack } from '@/chat/packs'
 import { useApp } from '@/chat/store'
 import { formatPercent, formatTokens, hitRate, isCacheEstimated, missTokens, sumUsage } from '@/chat/tokens'
 import { activeVariant, type ChatTurn, type SearchHit, type Session } from '@/db'
 import { getRepo } from '@/db/runtime'
 import { platform } from '@/platform'
 import VaultPanel from './VaultPanel'
+import SandboxPanel from './SandboxPanel'
 import { CloseIcon, DownloadIcon, PlusIcon, SearchIcon } from './icons'
 
 function Highlight({ text, query }: { text: string; query: string }) {
@@ -143,6 +145,7 @@ function SessionRow({
 
 export default function SessionDrawer() {
   const {
+    config,
     sessions,
     currentId,
     turns,
@@ -163,6 +166,13 @@ export default function SessionDrawer() {
   // tab 放在 store 里：演示壳要能一进来就落在「寄存区」
   const tab = drawerTab
   const setTab = setDrawerTab
+  // 沙盒只在极简模式的创造模式里露面；其它模式看不到这个页签，也就不会误开
+  const sandboxOn = Boolean(config.creativeMode) && findPack(config.packId).id === 'minimal'
+  const tabs: Array<['chats' | 'chars' | 'sandbox', string]> = [
+    ['chats', '会话'],
+    ['chars', '寄存区'],
+  ]
+  if (sandboxOn) tabs.push(['sandbox', '沙盒'])
 
   const q = query.trim().toLowerCase()
 
@@ -221,12 +231,7 @@ export default function SessionDrawer() {
       <aside className="relative flex h-full w-[82%] max-w-[340px] flex-col bg-white shadow-xl">
         <div className="flex items-center justify-between px-4 pt-[max(12px,env(safe-area-inset-top))] pb-1">
           <div className="flex gap-1">
-            {(
-              [
-                ['chats', '会话'],
-                ['chars', '寄存区'],
-              ] as Array<['chats' | 'chars', string]>
-            ).map(([key, label]) => (
+            {tabs.map(([key, label]) => (
               <button
                 key={key}
                 className={`rounded-lg px-2 py-1 text-sm ${
@@ -250,6 +255,8 @@ export default function SessionDrawer() {
         </div>
 
         {tab === 'chars' && <VaultPanel />}
+
+        {tab === 'sandbox' && <SandboxPanel />}
 
         {tab === 'chats' && (
           <>

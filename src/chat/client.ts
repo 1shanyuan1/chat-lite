@@ -117,6 +117,18 @@ export interface ChatConfig {
    */
   memoryBudget?: number
   /**
+   * 创造模式（只在极简模式出现，默认关闭）：打开后侧边栏出现「沙盒」，
+   * 模型能读写所选项目里的 HTML / CSS / JS，写完直接预览。
+   * 沙盒不是内容策略隔离区——作品可以引外链 CDN，也可能把数据发到外部；
+   * 首次进入沙盒会明确提示一次，别把它当"绝对安全"。
+   */
+  creativeMode?: boolean
+  /**
+   * 玩具模型：沙盒作品里调 AI 时用哪个。留空跟随当前对话；
+   * 单独选是为了让聊天切模型时作品行为不漂移。
+   */
+  sandboxModel?: AuxiliaryModel
+  /**
    * LaTeX 公式渲染的额外能力，默认全关（实现见 src/ui/katex-options.ts）：
    * - shim：内置「美化包兼容宏包」（`\mbox`、`\vspace`、符号类垫片）
    * - macros：自定义宏，JSON 或一行一个 \def

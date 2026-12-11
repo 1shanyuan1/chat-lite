@@ -14,6 +14,8 @@ export interface PromptInput {
   evolution?: string
   /** 模式规范：极简为空，写作/酒馆各一段 */
   pack?: string
+  /** 沙盒作品说明（创造模式）：当前作品、文件清单、可用能力与约束 */
+  sandbox?: string
   /** 设定正文 */
   settings?: string
   /** 发展稿的条目索引 */
@@ -52,6 +54,7 @@ const SLOTS: Slot[] = [
   // 模式规范在最前：先定义「这是什么场景」，能力说明再补在后面。
   // 反过来会让「你可以调工具」压在「你在角色扮演」前面，场景反而模糊。
   { key: 'pack', layer: 'rule', label: '模式规范' },
+  { key: 'sandbox', layer: 'rule', label: '作品' },
   { key: 'memory', layer: 'rule', label: '记忆' },
   { key: 'evolution', layer: 'rule', label: '设定发展' },
   { key: 'settings', layer: 'data', label: '设定正文' },

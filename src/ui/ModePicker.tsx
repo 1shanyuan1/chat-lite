@@ -245,6 +245,22 @@ export default function ModePicker() {
           </button>
         </div>
       )}
+      {isMinimal && (
+        <div className="mt-2 flex items-center justify-between rounded-xl border border-neutral-200 px-3 py-2">
+          <span className="min-w-0 pr-2">
+            <span className="block text-[12px] text-neutral-700">创造模式</span>
+            <span className="block text-[10px] leading-tight text-neutral-400">
+              侧边栏出现沙盒，AI 直接写 HTML 作品；作品可能引入外链
+            </span>
+          </span>
+          <button
+            className={`shrink-0 rounded-full px-3 py-1 text-[11px] ${config.creativeMode ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'}`}
+            onClick={() => saveConfig({ creativeMode: !config.creativeMode })}
+          >
+            {config.creativeMode ? '已开启' : '已关闭'}
+          </button>
+        </div>
+      )}
       {isWriting && (
         <div className="mt-3 flex items-center justify-between rounded-xl border border-neutral-200 px-3 py-2">
           <span className="min-w-0 pr-2">
