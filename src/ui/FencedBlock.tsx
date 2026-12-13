@@ -1,11 +1,13 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ComponentProps } from 'react'
 import type { ExtraProps } from 'react-markdown'
 import { useApp } from '@/chat/store'
+import { parseFenceAi, runFenceAi } from '@/chat/fence-ai'
 import { AUTO_RENDER_LIMIT, isRenderable, wrapRenderDocument } from '@/chat/render-doc'
 import CodeBlock from '@/ui/CodeBlock'
 import RenderFrame from '@/ui/RenderFrame'
+import WidgetModelSheet from '@/ui/WidgetModelSheet'
 
 /**
  * 消息上下文：这条消息是不是还在流式生成，以及本消息还剩几个自动渲染名额。
@@ -87,10 +89,13 @@ export default function FencedBlock(props: ComponentProps<'pre'> & ExtraProps) {
   const { lang, code } = readFence(node)
   const ctx = useContext(RenderContext)
   const immersive = useApp((s) => Boolean(s.config.immersiveRender))
+  /** 开了「小页面调 AI」才注入桥；没开就是纯粹的静态渲染 */
+  const fenceBridge = useApp((s) => Boolean(s.config.fenceBridge))
   const bubbles = useApp((s) => Boolean(s.config.bubbles))
   const theme = useApp((s) => (s.config.theme === 'dark' ? 'dark' : 'light'))
   const [choice, setChoice] = useState<'auto' | 'code' | 'render'>('auto')
   const [full, setFull] = useState(false)
+  const [modelOpen, setModelOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
 
   const eligible = isRenderable(lang, code)
@@ -118,7 +123,68 @@ export default function FencedBlock(props: ComponentProps<'pre'> & ExtraProps) {
   }, [full])
 
   const rendering = eligible && (choice === 'auto' ? autoRender : choice === 'render')
-  const doc = useMemo(() => (rendering ? wrapRenderDocument(code, theme) : ''), [rendering, code, theme])
+  const doc = useMemo(
+    () => (rendering ? wrapRenderDocument(code, theme, { bridge: fenceBridge }) : ''),
+    [rendering, code, theme, fenceBridge]
+  )
+
+  /**
+   * 小页面的 cl.ai 落到这里。
+   *
+   * 桥只给「问一句、拿一段回答」：没有文件、没有会话变量、不能替你发消息，
+   * 也不会在聊天记录里留痕。多块各自持有自己的 controller，互不打断；
+   * 块被卸载时一起掐掉，免得后台还在烧。
+   */
+  const controllers = useRef(new Set<AbortController>())
+  useEffect(() => {
+    const set = controllers.current
+    return () => {
+      for (const controller of set) controller.abort()
+      set.clear()
+    }
+  }, [])
+
+  const handleBridge = useCallback(
+    (payload: Record<string, unknown> & { reqId: string }, reply: (message: Record<string, unknown>) => void) => {
+      const request = parseFenceAi(payload)
+      if (!request) {
+        reply({ __cl: 'cl-ai-error', message: '请求格式不对' })
+        return
+      }
+      const controller = new AbortController()
+      controllers.current.add(controller)
+      const onDelta = (delta: string) => reply({ __cl: 'cl-ai-chunk', delta })
+      const state = useApp.getState()
+      const sessionId = state.currentId
+      /*
+       * 小页面也是装置：它就在这条会话里，问的那句就是下一轮，
+       * 前文自然在、回答也留痕——这是「沿用会话」的本意。
+       * 工具记录会带【来自小页面】前缀，模型不会把棋盘 JSON 当用户的话。
+       * 还没建会话（空着的新对话）就退回独立问答——那时本来也没有前文可接。
+       */
+      const task = sessionId
+        ? state.sendSandbox(
+            request.messages,
+            { sessionId, projectId: '', projectName: '小页面' },
+            { system: request.system, signal: controller.signal, onDelta }
+          )
+        : runFenceAi(state.config, request, controller.signal, onDelta)
+      void task
+        .then((text) => {
+          reply({ __cl: 'cl-ai-done', text })
+          // 回答回去了再刷新记录，别让 iframe 在 DONE 之前重建
+          if (sessionId) void useApp.getState().reloadTurns()
+        })
+        .catch((error) =>
+          reply({
+            __cl: 'cl-ai-error',
+            message: controller.signal.aborted ? '已取消' : error instanceof Error ? error.message : String(error),
+          })
+        )
+        .finally(() => controllers.current.delete(controller))
+    },
+    []
+  )
 
   if (!eligible) return <CodeBlock {...props} />
 
@@ -155,7 +221,13 @@ export default function FencedBlock(props: ComponentProps<'pre'> & ExtraProps) {
         <BarButton onClick={() => setFull(true)}>放大</BarButton>
       </div>
       <div style={bleed ? { marginLeft: -bleed, marginRight: -bleed } : undefined}>
-        <RenderFrame key={reloadKey} doc={doc} minHeight={initialHeight} maxHeight={maxHeight} />
+        <RenderFrame
+          key={reloadKey}
+          doc={doc}
+          minHeight={initialHeight}
+          maxHeight={maxHeight}
+          onBridge={fenceBridge ? handleBridge : undefined}
+        />
       </div>
       {full &&
         createPortal(
@@ -190,12 +262,20 @@ export default function FencedBlock(props: ComponentProps<'pre'> & ExtraProps) {
             >
               <BarButton big onClick={() => setFull(false)}>返回</BarButton>
               <span style={{ flex: 1, fontSize: 12, color: 'var(--color-neutral-400)' }}>渲染预览</span>
+              {fenceBridge && <BarButton big onClick={() => setModelOpen(true)}>模型</BarButton>}
               <BarButton big onClick={() => setReloadKey((n) => n + 1)}>刷新</BarButton>
             </div>
             {/* 底部同样让出手势条/导航栏的位置，免得内容里的按钮贴着屏底按不到 */}
             <div style={{ flex: 1, minHeight: 0, paddingBottom: 'env(safe-area-inset-bottom)' }}>
-              <RenderFrame key={`full-${reloadKey}`} doc={doc} fill title="渲染预览（全屏）" />
+              <RenderFrame
+                key={`full-${reloadKey}`}
+                doc={doc}
+                fill
+                title="渲染预览（全屏）"
+                onBridge={fenceBridge ? handleBridge : undefined}
+              />
             </div>
+            {modelOpen && createPortal(<WidgetModelSheet onClose={() => setModelOpen(false)} />, document.body)}
           </div>,
           document.body
         )}

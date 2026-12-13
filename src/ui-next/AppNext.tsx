@@ -34,6 +34,7 @@ import { searchModeHint, searchModeStatuses } from '@/chat/search-status'
 import { findTurnHits, hitElementId } from '@/chat/hit-nav'
 import { activeVariant, type ChatTurn, type ToolCallRecord } from '@/db'
 import ModePickerNext from './ModePickerNext'
+import SandboxTurnDivider from '@/ui/SandboxTurnDivider'
 import DrawerNext from './DrawerNext'
 import TreeViewNext from './TreeViewNext'
 import ExportSheetNext from './ExportSheetNext'
@@ -1187,6 +1188,27 @@ function SettingsSheet() {
                 渲染在沙箱里跑（拿不到账号、存储与 Key），流式生成时不渲染，一条消息最多自动渲染 3 块。
               </p>
             </div>
+
+            <div className="mt-3 border-t border-neutral-100 pt-3">
+              <button
+                className="flex w-full items-center justify-between rounded-2xl border border-neutral-200 px-4 py-3 text-left"
+                onClick={() => saveConfig({ fenceBridge: !config.fenceBridge })}
+              >
+                <span className="min-w-0 pr-2">
+                  <span className="block text-[14px] text-neutral-800">小页面调 AI</span>
+                  <span className="mt-0.5 block text-[12px] leading-relaxed text-neutral-500">
+                    渲染出来的小页面可以用 window.cl.ai 问模型，放大后还能配模型（模型 / 思考档位 / 温度 / 上限）。
+                    这一问就是当前会话的下一轮：前文自然在，问答也留痕。关掉就是纯静态渲染。
+                  </span>
+                </span>
+                <span className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12px] ${config.fenceBridge ? pillOn : pillOff}`}>
+                  {config.fenceBridge ? '已开启' : '已关闭'}
+                </span>
+              </button>
+              <p className="mt-2 text-[12px] leading-relaxed text-neutral-500">
+                小页面不是作品：不会落成项目，也不受沙盒权限模式管；沿用当前会话、不用选会话，问过的也留在聊天记录里。
+              </p>
+            </div>
           </div>
         </Section>
 
@@ -2197,6 +2219,10 @@ export default function AppNext() {
 
         {turns.map((turn) => {
           const variant = activeVariant(turn)
+          // 作品通过桥问的一轮：实验版也用同一条分隔线，不进气泡
+          if (variant.origin?.kind === 'sandbox') {
+            return <SandboxTurnDivider key={turn.id} turn={turn} variant={variant} />
+          }
           const live = streamingTurnId === turn.id
           const calls = variant.assistant?.toolCalls ?? []
           const hasProcess = Boolean(variant.assistant?.reasoning?.trim()) || calls.length > 0

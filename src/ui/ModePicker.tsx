@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { BUILTIN_PACKS, findPack } from '@/chat/packs'
 import { greetingsOf, type SettingDoc } from '@/chat/settings'
 import { useApp } from '@/chat/store'
+import { resolveSandboxMode } from '@/chat/sandbox-mode'
 import { PlusIcon } from './icons'
 import { useImportFiles } from './useImportFiles'
 
@@ -45,8 +46,26 @@ export default function ModePicker() {
     setPendingGroupMode,
     pendingGroup,
     updatePendingGroup,
+    sessions,
+    currentId,
+    setSandboxMode,
   } = useApp()
   const pack = findPack(config.packId)
+  /**
+   * 创造模式的权限属于会话：没设过就跟全局开关，设过就以会话为准。
+   * 起始页显示的是这条会话的真实状态，不是那个全局开关的状态——否则关掉会关不动。
+   */
+  const sandboxMode = resolveSandboxMode(
+    sessions.find((s) => s.id === currentId),
+    Boolean(config.creativeMode),
+    config.sandboxMode
+  )
+  const sandboxOn = sandboxMode !== 'off'
+  /** 有会话就写会话；起始页还没建会话时只能写全局默认，否则这个按钮点了不动 */
+  const pickSandboxMode = (mode: 'project' | 'free') => {
+    if (currentId) void setSandboxMode(mode)
+    else saveConfig({ sandboxMode: mode })
+  }
   // 写作模式导进来的纯文本是设定；酒馆里的 .txt 仍然当提示词
   const { importFiles, busy, error, fileRef } = useImportFiles({
     textAs: pack.id === 'writing' ? 'setting' : 'prompt',
@@ -246,19 +265,44 @@ export default function ModePicker() {
         </div>
       )}
       {isMinimal && (
-        <div className="mt-2 flex items-center justify-between rounded-xl border border-neutral-200 px-3 py-2">
-          <span className="min-w-0 pr-2">
-            <span className="block text-[12px] text-neutral-700">创造模式</span>
-            <span className="block text-[10px] leading-tight text-neutral-400">
-              侧边栏出现沙盒，AI 直接写 HTML 作品；作品可能引入外链
+        <div className="mt-2 rounded-xl border border-neutral-200 px-3 py-2">
+          <div className="flex items-center justify-between">
+            <span className="min-w-0 pr-2">
+              <span className="block text-[12px] text-neutral-700">创造模式</span>
+              <span className="block text-[10px] leading-tight text-neutral-400">
+                侧边栏出现沙盒，AI 直接写 HTML 作品；作品可能引入外链
+              </span>
             </span>
-          </span>
-          <button
-            className={`shrink-0 rounded-full px-3 py-1 text-[11px] ${config.creativeMode ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'}`}
-            onClick={() => saveConfig({ creativeMode: !config.creativeMode })}
-          >
-            {config.creativeMode ? '已开启' : '已关闭'}
-          </button>
+            <button
+              className={`shrink-0 rounded-full px-3 py-1 text-[11px] ${sandboxOn ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'}`}
+              onClick={() => {
+                // 全局那份给新会话用；当前这条会话同时写死，否则从起始页关不掉。
+                // 从关闭状态重新打开一律回到「项目内」——off 时记不住上次选的是哪种
+                saveConfig({ creativeMode: !sandboxOn })
+                void setSandboxMode(sandboxOn ? 'off' : 'project')
+              }}
+            >
+              {sandboxOn ? '已开启' : '已关闭'}
+            </button>
+          </div>
+          {sandboxOn && (
+            <div className="mt-1.5 flex items-center gap-1">
+              {(['project', 'free'] as const).map((m) => (
+                <button
+                  key={m}
+                  className={`rounded-full px-2.5 py-[3px] text-[10px] ${
+                    sandboxMode === m ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-500'
+                  }`}
+                  onClick={() => pickSandboxMode(m)}
+                >
+                  {m === 'project' ? '在项目内' : '跨项目'}
+                </button>
+              ))}
+              <span className="ml-auto truncate text-[10px] text-neutral-400">
+                {sandboxMode === 'free' ? 'AI 可改任意作品' : '只改选中的作品'}
+              </span>
+            </div>
+          )}
         </div>
       )}
       {isWriting && (

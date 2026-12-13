@@ -55,10 +55,14 @@ export function resolveSandboxTarget(
     apiKey,
     model,
     dedicated: Boolean(pickedModel),
-    // 采样参数只在「作品自己选了模型」时算——跟随对话时那些值是聊天的，不该搬过来
-    reasoning: ownModel ? own?.reasoning : undefined,
-    temperature: ownModel ? own?.temperature : undefined,
-    maxTokens: ownModel ? own?.maxTokens : undefined,
+    /*
+     * 作品没单独选模型 = 跟随会话，那思考/温度/上限也该跟会话——
+     * 用户在会话栏选了「高」，作品问 AI 就该是高，不能悄悄退回服务商默认。
+     * 只有作品自己选了模型时，才用作品自己的那套采样参数。
+     */
+    reasoning: ownModel ? own?.reasoning : config.reasoningLevel,
+    temperature: ownModel ? own?.temperature : config.temperature,
+    maxTokens: ownModel ? own?.maxTokens : config.maxTokens,
   }
 }
 
@@ -109,6 +113,7 @@ export async function* runSandboxAi(
     if (delta.content) yield delta.content
   }
 }
+
 
 /* ---------------- 护栏：一个写错的玩具不该刷爆账单 ---------------- */
 

@@ -21,8 +21,14 @@ export const SANDBOX_TOOLS: WireTool[] = [
   {
     name: 'sandbox_list',
     description:
-      '列出当前作品的文件（路径、大小、哪个是入口页）。不确定文件叫什么时候先调这个，不要猜。',
-    parameters: { type: 'object', properties: {}, required: [] },
+      '列出作品的文件（路径、大小、哪个是入口页）。自由模式下不填 project 就列出全部作品，先看有哪些再决定改谁。不确定文件叫什么时候先调这个，不要猜。',
+    parameters: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: '作品名（自由模式下用；不填就是当前作品）' },
+      },
+      required: [],
+    },
   },
   {
     name: 'sandbox_read',
@@ -32,6 +38,7 @@ export const SANDBOX_TOOLS: WireTool[] = [
       type: 'object',
       properties: {
         path: { type: 'string', description: '项目内路径，例如 index.html 或 css/main.css' },
+        project: { type: 'string', description: '作品名（自由模式下用；不填就是当前作品）' },
       },
       required: ['path'],
     },
@@ -45,6 +52,7 @@ export const SANDBOX_TOOLS: WireTool[] = [
       properties: {
         path: { type: 'string', description: '项目内路径，不能以 / 开头，不能有 ..' },
         content: { type: 'string', description: '完整文件内容' },
+        project: { type: 'string', description: '作品名（自由模式下用；不填就是当前作品）' },
       },
       required: ['path', 'content'],
     },
@@ -59,6 +67,7 @@ export const SANDBOX_TOOLS: WireTool[] = [
         path: { type: 'string', description: '要改的文件路径' },
         old: { type: 'string', description: '要被替换的原文，逐字一致，只出现一次' },
         new: { type: 'string', description: '替换成的内容；留空表示删掉这一段' },
+        project: { type: 'string', description: '作品名（自由模式下用；不填就是当前作品）' },
       },
       required: ['path', 'old'],
     },
@@ -70,6 +79,7 @@ export const SANDBOX_TOOLS: WireTool[] = [
       type: 'object',
       properties: {
         path: { type: 'string', description: '要删的文件路径' },
+        project: { type: 'string', description: '作品名（自由模式下用；不填就是当前作品）' },
       },
       required: ['path'],
     },
@@ -151,14 +161,45 @@ export async function runSandboxTool(
   tool: string,
   argsJson: string,
   projectId: string | null,
-  injected?: SandboxRepo
+  injected?: SandboxRepo,
+  opts?: { multi?: boolean }
 ): Promise<string> {
   const db = injected ?? getRepo()
-  if (!projectId) return '现在没有打开的作品。先在侧边栏「沙盒」里点开一个，或让用户新建一个。'
-  const project = (await db.listSandboxProjects()).find((p) => p.id === projectId)
-  if (!project) return '这个作品已经不在了（可能被删掉了）。让用户回沙盒里重新选一个。'
-
   const args = parseArgs(argsJson)
+  const projects = await db.listSandboxProjects()
+  const multi = Boolean(opts?.multi)
+  const wantedProject = text(args.project).trim()
+
+  let project = projectId ? projects.find((p) => p.id === projectId) : undefined
+  // 自由模式：模型自己点名。项目内模式就算传了 project 也不认——作用域在挂工具那一刻就定了
+  if (multi && wantedProject) {
+    const found = projects.filter((p) => p.name === wantedProject).sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    if (!found) {
+      const names = projects.map((p) => p.name).join('、')
+      return `没有叫「${wantedProject}」的作品。现在有：${names || '（空）'}。名字按原样写，别自己编。`
+    }
+    project = found
+  }
+
+  // 自由模式下列全部作品：先让模型知道有哪些，再决定改谁。
+  // 注意这里不看 projectId——自由模式下它仍然指向上次打开的作品，拿它做条件会退化成项目内
+  if (multi && !wantedProject && tool === 'sandbox_list') {
+    if (projects.length === 0) return '现在还没有作品。用 sandbox_create 建一个。'
+    const lines = projects
+      .slice()
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map((p) => `- ${p.name} · 入口 ${p.entry}`)
+    return `全部 ${projects.length} 个作品：\n${lines.join('\n')}\n要看某个作品的文件，在 project 里写它的名字再调一次。`
+  }
+
+  if (!project) {
+    if (multi) {
+      const names = projects.map((p) => p.name).join('、')
+      return `要改哪个作品？在 project 里写作品名。现在有：${names || '（空）'}。`
+    }
+    if (!projectId) return '现在没有打开的作品。先在侧边栏「沙盒」里点开一个，或让用户新建一个。'
+    return '这个作品已经不在了（可能被删掉了）。让用户回沙盒里重新选一个。'
+  }
   const files = await db.listSandboxFiles(project.id)
   const total = files.reduce((sum, f) => sum + f.content.length, 0)
 
@@ -265,11 +306,34 @@ export const SANDBOX_NO_PROJECT_BRIEF = [
     '用户在看实时预览：改完就会生效，不用让用户手动复制。',
     '规则：',
     '- 改动前先 sandbox_read；局部改动用 sandbox_patch（old 必须逐字一致），只有新建或大改才用 sandbox_write。',
+    '- 想让用户直接打开某个作品，写 [打开：作品名](sandbox://作品名)，会渲染成一张可点的入口卡片；作品名里有空格就别硬写，直接说名字。',
     '- 页面里可以用 window.cl.ai(消息, {system, temperature, onDelta}) 调模型，window.cl.store.get/set 存小状态（记分、待办、上次设置；对象直接存，会自动序列化）。这两个能力由 App 提供，不需要 Key，也不要自己写地址。',
     '- 需要把东西留成文件（用户能看见、能删）就用 window.cl.fs.write(path, content)（对象会自动转 JSON），window.cl.fs.remove(path) 删掉，window.cl.fs.list(prefix) 列出某个前缀下的文件，window.cl.fs.read(path) 读回内容，window.cl.fs.read(path) 读回内容。它只收数据文件：.html / .css / .js 会被拒（别让作品改自己的代码）。',
     '- 用户可能手动往项目里传了图片或素材（头像、背景、音效）。用 sandbox_list 看实际有哪些文件，不要猜文件名；引用项目内文件用相对路径，比如 avatar.png。',
     '- 这是一个手机上的小工具，别依赖键盘悬停；cmd/ctrl 类快捷键要么不做，要么有按钮替代。',
     '- 不要用 alert / confirm / prompt（沙盒里不可靠），用页面内的提示。',
     '- 单文件别超过 10 万字符；需要图表就用 SVG 或 Canvas 手写，不要为了一个图表引几 MB 的库。',
+  ].join('\n')
+}
+
+/**
+ * 自由模式的摘要：只列有哪些作品，不列文件。
+ * 跨作品时把每个项目的文件都堆进来会立刻吃掉半屏上下文，而模型真正需要的第一件事
+ * 只是「有哪些作品、叫什么名字」——具体文件它自己会 sandbox_list。
+ */
+export function sandboxFreeBrief(projects: Array<{ name: string; entry: string; updatedAt: number }>): string {
+  const sorted = projects.slice().sort((a, b) => b.updatedAt - a.updatedAt)
+  const shown = sorted.slice(0, 20)
+  const list = shown.length > 0 ? shown.map((p) => `  ${p.name} · 入口 ${p.entry}`).join('\n') : '  （还没有作品）'
+  return [
+    '【自由模式】这个会话的沙盒工具可以改任何作品，不受当前作品限制。',
+    projects.length > 20 ? `现有作品 ${projects.length} 个，这里列最近编辑的 20 个：` : `现有作品 ${projects.length} 个：`,
+    list,
+    '',
+    '规矩：',
+    '- 改之前先 sandbox_list（不填 project 就是列全部作品），确认名字后再用 project 点名。名字照抄，别自己编。',
+    '- 用户说「改番茄钟」就把 project 写成「番茄钟」；说「新建一个」先用 sandbox_create。',
+    '- 动别的作品之前先确认用户说的就是它；删除尤其要确认。',
+    '- 写文件的规矩不变：先 read 再 patch，大改才 write。',
   ].join('\n')
 }

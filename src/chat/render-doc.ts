@@ -72,6 +72,58 @@ try{if(window.ResizeObserver){new ResizeObserver(post).observe(document.document
 var t;window.addEventListener('resize',function(){clearTimeout(t);t=setTimeout(post,80)})
 })()</script>`
 
+/**
+ * 最小可用的 AI 桥：只挂 `cl.ai`。
+ *
+ * 面板卡那套 bootstrap 会挂 getvar / setvar / send / triggerSlash——那些能改会话变量、
+ * 能替用户发消息，只有「用户主动导入的卡」才配。小页面是模型随手写的 HTML，
+ * 给它最多只到「问一句、拿一段回答」，别的一律不给。
+ */
+const AI_BRIDGE = `<script>(function(){
+var seq=0,pending={},hosted=false
+try{hosted=window.parent&&window.parent!==window}catch(e){hosted=false}
+function post(p){try{window.parent.postMessage(p,'*')}catch(e){throw new Error('小页面桥不可用')}}
+function invoke(payload,timeoutMs,onDelta){
+  if(!hosted)return Promise.reject(new Error('这个页面要在 Chat Lite 的消息里打开才能用 AI'))
+  return new Promise(function(resolve,reject){
+    var reqId='f'+(++seq)
+    var timer=setTimeout(function(){delete pending[reqId];reject(new Error('等主窗口回应超时'))},timeoutMs)
+    pending[reqId]={resolve:resolve,reject:reject,timer:timer,onDelta:onDelta}
+    payload.__cl='cl-ai';payload.reqId=reqId
+    try{post(payload)}catch(e){clearTimeout(timer);delete pending[reqId];reject(e)}
+  })
+}
+window.addEventListener('message',function(event){
+  var data=event.data
+  if(!data||typeof data.reqId!=='string')return
+  var job=pending[data.reqId]
+  if(!job)return
+  if(data.__cl==='cl-ai-chunk'){if(job.onDelta){try{job.onDelta(String(data.delta||''))}catch(e){}}return}
+  if(data.__cl==='cl-ai-error'){clearTimeout(job.timer);delete pending[data.reqId];job.reject(new Error(String(data.message||'模型调用失败')));return}
+  if(data.__cl==='cl-ai-done'){clearTimeout(job.timer);delete pending[data.reqId];job.resolve(String(data.text||''))}
+})
+window.cl=window.cl||{}
+window.cl.ai=function(input,opts){
+  var messages=typeof input==='string'?[{role:'user',content:input}]:((input&&input.messages)||[])
+  if(!messages.length)return Promise.reject(new Error('没有可发送的内容'))
+  var onDelta=opts&&typeof opts.onDelta==='function'?opts.onDelta:null
+  return invoke({
+    messages:messages,
+    system:(opts&&opts.system)||(input&&input.system)||undefined,
+    temperature:(opts&&opts.temperature)||(input&&input.temperature)||undefined
+  },120000,onDelta)
+}
+})()</script>`
+
+/**
+ * 没开「小页面调 AI」时放一个只会 reject 的替身。
+ *
+ * 不留空窗：模型写的页面基本都会 `cl.ai(...).then().catch()`，`window.cl` 直接不存在的话
+ * 那一句会同步抛错，页面就卡在「问中…」不动了。给个明确理由，页面能自己把话显示出来。
+ * 这个替身没有任何请求通道——关就是真的关。
+ */
+const AI_OFF = `<script>window.cl=window.cl||{};window.cl.ai=function(){return Promise.reject(new Error('小页面调 AI 还没开启：设置 → 小页面调 AI'))}</script>`
+
 /** 把一段片段塞进 <head>：有 head 进 head，有 doctype 跟在 doctype 后，都没有就贴最前 */
 function injectHead(html: string, snippet: string): string {
   if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + snippet)
@@ -97,9 +149,14 @@ function injectHead(html: string, snippet: string): string {
  * 基础样式只做四件事：去边距、透明底、跟随主题的文字色、媒体元素不溢出。
  * 不做任何「美化」——渲染块要看起来像消息的一部分，不是一张卡。
  */
-export function wrapRenderDocument(code: string, theme: 'light' | 'dark' = 'light'): string {
+export function wrapRenderDocument(
+  code: string,
+  theme: 'light' | 'dark' = 'light',
+  opts?: { bridge?: boolean }
+): string {
   const body = code.trim()
-  const head = `<meta name="viewport" content="width=device-width,initial-scale=1"><style>${BASE_CSS(theme)}</style>${PROBE}`
+  const bridge = opts?.bridge ? AI_BRIDGE : AI_OFF
+  const head = `<meta name="viewport" content="width=device-width,initial-scale=1"><style>${BASE_CSS(theme)}</style>${PROBE}${bridge}`
   if (/<html[\s>]/i.test(body) || /<!doctype/i.test(body)) return injectHead(body, head)
   return `<!doctype html><html><head>${head}</head><body>${body}</body></html>`
 }

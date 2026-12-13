@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useId, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import type { PluggableList } from 'unified'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -15,6 +15,26 @@ import type { SettingDoc } from '@/chat/settings'
 import MessageIframe from '@/ui/MessageIframe'
 import CardFrame from '@/ui/CardFrame'
 import FencedBlock, { RenderContext } from '@/ui/FencedBlock'
+import SandboxCard from '@/ui/SandboxCard'
+
+/** sandbox:// 后面既可能是作品名也可能带编码；坏编码原样用，不要因此吞掉整条消息 */
+function sandboxToken(href: string): string {
+  const raw = href.slice('sandbox://'.length)
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
+/**
+ * react-markdown 默认只放行 http / https / mailto 等，未知协议会被清成空串——
+ * sandbox:// 在进到 a 组件之前就被洗掉了，卡片也就永远出不来。
+ * 这里放它过去（a 组件会接管，不会变成真实链接），其它协议仍走默认清洗。
+ */
+function urlTransform(url: string): string {
+  return url.startsWith('sandbox://') ? url : defaultUrlTransform(url)
+}
 
 /**
  * 两套 UI 共用的消息渲染器（App 与 AppNext 原本各有一份逐字重复的定义）。
@@ -135,6 +155,7 @@ export default function Markdown({
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={rehypePlugins}
+          urlTransform={urlTransform}
           components={{
             /* 超宽表格（长英文表头/单元格）在表内横滚，不撑破消息区 */
             table: ({ node, ...props }) => (
@@ -144,6 +165,18 @@ export default function Markdown({
             ),
             /* 代码块：复制键 + （HTML/SVG 时）渲染入口 */
             pre: FencedBlock,
+            /* 作品入口：模型写 [打开：番茄钟](sandbox://番茄钟)，换成一张能点的卡片。
+               普通链接保持原样——别在这里加 target，会改掉现有行为。 */
+            a: ({ node, href, children, ...props }) => {
+              if (typeof href === 'string' && href.startsWith('sandbox://')) {
+                return <SandboxCard token={sandboxToken(href)} fallback={children} />
+              }
+              return (
+                <a href={href} {...props}>
+                  {children}
+                </a>
+              )
+            },
           }}
         >
           {prepared.body}

@@ -15,6 +15,7 @@ export default function RenderFrame({
   maxHeight = 2400,
   fill = false,
   title = '渲染预览',
+  onBridge,
 }: {
   doc: string
   minHeight?: number
@@ -22,21 +23,42 @@ export default function RenderFrame({
   /** 全屏用：高度铺满容器，不再跟随内容 */
   fill?: boolean
   title?: string
+  /**
+   * 小页面发来的桥请求（目前只有 cl.ai）。只有开了「小页面调 AI」才会注入那段脚本，
+   * 所以这里是可选：没开就永远不会有消息进来。
+   * reply 只需要带 `__cl` 和内容，reqId 由这里补——iframe 不该自己拼协议。
+   */
+  onBridge?: (
+    payload: Record<string, unknown> & { reqId: string },
+    reply: (message: Record<string, unknown>) => void
+  ) => void
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [height, setHeight] = useState(minHeight)
 
   useEffect(() => {
-    if (fill) return
     const handler = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return
       const value = parseRenderHeight(event.data)
-      if (value === null) return
-      setHeight(clampRenderHeight(value, maxHeight))
+      if (value !== null) {
+        if (!fill) setHeight(clampRenderHeight(value, maxHeight))
+        return
+      }
+      if (!onBridge || !event.data || typeof event.data !== 'object') return
+      const payload = event.data as Record<string, unknown>
+      if (typeof payload.reqId !== 'string' || typeof payload.__cl !== 'string') return
+      const win = frameRef.current?.contentWindow
+      onBridge(payload as Record<string, unknown> & { reqId: string }, (message) => {
+        try {
+          win?.postMessage({ ...message, reqId: payload.reqId }, '*')
+        } catch {
+          // iframe 已经没了，回不回去都无所谓
+        }
+      })
     }
     window.addEventListener('message', handler)
     return () => window.removeEventListener('message', handler)
-  }, [maxHeight, fill])
+  }, [maxHeight, fill, onBridge])
 
   // 文档换了要重新等上报，否则会沿用上一条内容的高度
   useEffect(() => {

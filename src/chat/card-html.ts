@@ -143,6 +143,9 @@ export const cardSanitizeSchema: SanitizeOptions = {
   },
   protocols: {
     ...defaultSchema.protocols,
+    // 作品入口卡片：模型写 [打开：xxx](sandbox://xxx)，由 Markdown 的 a 组件接管。
+    // 普通聊天不过 sanitize，只有卡内容路径需要放行这个协议。
+    href: [...(defaultSchema.protocols?.href ?? []), 'sandbox'],
     // 表情差分等卡内资源常走 data:image；img 的 data:text/html 无害（不执行）
     src: ['http', 'https', 'data'],
   },

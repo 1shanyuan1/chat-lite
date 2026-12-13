@@ -4,6 +4,7 @@ import {
   newId,
   type ChatTurn,
   type Session,
+  type SandboxMode,
   type ToolCallRecord,
   type TurnAssistant,
 } from '@/db'
@@ -77,7 +78,10 @@ import {
   createSandboxViaTool,
   runSandboxTool,
   sandboxBrief,
+  sandboxFreeBrief,
 } from './sandbox-tools'
+import { resolveSandboxMode, sandboxEnabled, sandboxMulti } from './sandbox-mode'
+import { resolveSandboxTarget, sandboxChatConfig } from './sandbox-ai'
 import {
   UPDATE_SETTING_TOOL,
   applySettingUpdate,
@@ -192,9 +196,17 @@ function wireHistory(
     const attachments =
       turn.idx >= keepFrom ? variant.user.attachments : expireImages(variant.user.attachments, imageResendTurns)
     if (hasContent(variant.user.content, variant.user.attachments)) {
+      const text = userText(variant.user.content, attachments)
+      // 作品/小页面通过桥问的历史轮：明确标「工具记录、非用户发言」，
+      // 否则模型会把五子棋的棋盘 JSON 当成用户本人说的话，答非所问。
+      // 本轮不加——那是「现在正在问的这句」，加了反而像转述。
+      const from =
+        variant.origin?.kind === 'sandbox' && turn.idx !== uptoIdx
+          ? variant.origin.projectName || '未命名作品'
+          : ''
       out.push({
         role: 'user',
-        content: userText(variant.user.content, attachments),
+        content: from ? `【工具记录·「${from}」问AI，非用户发言】${text}` : text,
         images: wireImages(attachments),
       })
     }
@@ -269,6 +281,33 @@ interface AppState {
   /** 作品被删掉时用：连作用域一起清，免得工具还指着一个不存在的项目 */
   clearSandbox: () => void
   bumpSandbox: () => void
+  /**
+   * 会话桥：作品接管这条会话的下一轮。
+   *
+   * 会话聊到第 10 轮，作品这一问就是第 11 轮——前文本来就在，不是谁「发」给它的。
+   * 历史用会话自己的 wireHistory 构建，作品给的内容接在末尾；回答写回会话，成为记录的一部分。
+   */
+  sendSandbox: (
+    messages: { role: 'user' | 'assistant' | 'system'; content: string }[],
+    origin: { sessionId: string; projectId: string; projectName?: string },
+    opts?: {
+      system?: string
+      onDelta?: (text: string) => void
+      signal?: AbortSignal
+      /** 不留痕：照常用会话前文，但不把问答写进会话。无负担小页面走这条。 */
+      record?: boolean
+    }
+  ) => Promise<string>
+  /**
+   * 桥写完一轮后让聊天页重新读一遍：作品是直接往库里 appendTurn 的，
+   * store 内存里那份 turns 不会自己变，不重读就看不到那条分隔线。
+   */
+  reloadTurns: () => Promise<void>
+  /**
+   * 这条会话的创造模式权限：'project' 锁当前作品、'free' 跨作品、'off' 关掉。
+   * 传 null 恢复成跟随全局设置。
+   */
+  setSandboxMode: (mode: SandboxMode | null) => Promise<void>
   settingsOpen: boolean
   draft: string
   /** 演示用：非空时「查看记忆」显示这份数据，不碰真实存储 */
@@ -542,23 +581,34 @@ export const useApp = create<AppState>()((set, get) => {
     }
     if (evolution) toolList.push(UPDATE_SETTING_TOOL)
 
-    // 创造模式：当前作品就是工具的作用域。开关关掉、或不在极简模式，就当没有这回事。
-    const creative = Boolean(get().config.creativeMode) && pack.id === 'minimal'
+    // 创造模式：权限模式决定工具作用域——项目内锁当前作品，自由模式跨作品。
+    // 会话字段优先，没设过就跟全局开关；不在极简模式一律无效。
+    const sandboxMode = resolveSandboxMode(
+      get().sessions.find((s) => s.id === get().currentId),
+      Boolean(get().config.creativeMode),
+      get().config.sandboxMode
+    )
+    const creative = sandboxEnabled(sandboxMode) && pack.id === 'minimal'
     let sandboxBlock = ''
     if (creative) {
       // 建作品永远可用：没有作品时它就是唯一能干的事
       toolList.push(SANDBOX_CREATE_TOOL)
-      const sandboxProjectId = get().sandboxProjectId
-      const project = sandboxProjectId
-        ? (await getRepo().listSandboxProjects()).find((p) => p.id === sandboxProjectId)
-        : undefined
-      if (project) {
-        const sandboxFiles = await getRepo().listSandboxFiles(project.id)
-        sandboxBlock = sandboxBrief(project.name, project.entry, sandboxFiles)
+      const projects = await getRepo().listSandboxProjects()
+      if (sandboxMulti(sandboxMode)) {
+        // 自由模式：五个工具全挂，作用域交给模型在调用里点名
         toolList.push(...SANDBOX_TOOLS)
+        sandboxBlock = sandboxFreeBrief(projects)
       } else {
-        // 没作品时也要说话：否则模型会把整页代码贴进聊天
-        sandboxBlock = SANDBOX_NO_PROJECT_BRIEF
+        const sandboxProjectId = get().sandboxProjectId
+        const project = sandboxProjectId ? projects.find((p) => p.id === sandboxProjectId) : undefined
+        if (project) {
+          const sandboxFiles = await getRepo().listSandboxFiles(project.id)
+          sandboxBlock = sandboxBrief(project.name, project.entry, sandboxFiles)
+          toolList.push(...SANDBOX_TOOLS)
+        } else {
+          // 没作品时也要说话：否则模型会把整页代码贴进聊天
+          sandboxBlock = SANDBOX_NO_PROJECT_BRIEF
+        }
       }
     }
     const sandboxOn = toolList.some((tool) => tool.name.startsWith('sandbox_'))
@@ -575,6 +625,40 @@ export const useApp = create<AppState>()((set, get) => {
     }
 
     const tools = toolList.length > 0 ? toolList : undefined
+
+    /*
+     * 无负担小页面的桥要告诉模型，否则它会说「纯 HTML 调不了 AI、得搭后端」——
+     * 用户实测就是这么翻车的。作品那条路已经由 sandboxBrief 说过了，别重复。
+     *
+     * 只在开了开关、且不是作品模式时说：关着就没桥，不能让模型写出会报错的代码。
+     */
+    const fenceBrief =
+      get().config.fenceBridge && !sandboxBlock
+        ? [
+            '【小页面的 AI 桥】本会话开了「小页面调 AI」。你写在 html / svg 围栏里的代码会渲染成能跑的页面，那些页面里自动有：',
+            '  window.cl.ai(消息, {system, temperature}) → Promise<string>；想逐字显示就传 onDelta 回调。',
+            '这是宿主提供的桥：不用 Key、不用后端代理、没有跨域问题。**不要**告诉用户「纯 HTML 做不到」或让他自己搭服务。',
+            '要让页面真的由模型驱动（下棋、生成文案、判断、改内容等），就直接写 cl.ai(...)，把需要的上下文放进消息里；',
+            '页面里的 cl.ai 走这条会话的下一轮，会话前文它看得见。用 .then().catch() 处理结果和错误。',
+            '不要自己 fetch 任何模型 API，也不要在页面里写 Key。',
+          ].join('\n')
+        : ''
+
+    /*
+     * 会话里作品/小页面留下的问答带【工具记录】前缀——那是工具的运算材料，
+     * 不是用户对你说的话。不点破，模型（尤其弱模型）会把五子棋的棋盘 JSON
+     * 当成用户意图，用户回来说一句「谢谢」它也去接棋盘。
+     * 有这类记录才说，没就不浪费上下文。
+     */
+    const hasToolRecords = get().turns.some((t) => activeVariant(t)?.origin?.kind === 'sandbox')
+    const toolRecordBrief = hasToolRecords
+      ? [
+          '【会话里的工具记录】历史中带「【工具记录·…问AI，非用户发言】」前缀的消息，是作品或小页面通过 AI 桥留下的问答：',
+          '里面的棋盘、JSON、代码、坐标都是工具的运算材料，**不是用户本人对你说的话，也不代表用户当下的意图**。',
+          '用户新发来的那句才是你要回应的。别因为前面堆了一屏棋盘或代码就答非所问；',
+          '只有当用户明确问起（比如「刚才那盘棋怎么样」）才去参考那些记录。',
+        ].join('\n')
+      : ''
     // 记忆、搜索、设定更新都要调工具，轮次上限得放宽，否则查到一半就断了；
     // 写作品更费轮次（读、改、再改），给到 10
     const maxRounds = sandboxOn ? 10 : longMemory || evolution ? 5 : MAX_TOOL_ROUNDS
@@ -617,7 +701,7 @@ export const useApp = create<AppState>()((set, get) => {
       recap: session?.systemPrompt,
       prompt: sessionPrompt?.text,
       postHistory,
-      steer: [extraSystem, injectedSystem].filter(Boolean).join('\n\n'),
+      steer: [extraSystem, injectedSystem, fenceBrief, toolRecordBrief].filter(Boolean).join('\n\n'),
       review: evolution && turnIdx > 0 && turnIdx % REVIEW_EVERY === 0 ? reviewNudge() : '',
     }
     const built = buildPrompt(promptInput)
@@ -691,7 +775,15 @@ export const useApp = create<AppState>()((set, get) => {
           return { id, name, arguments: argsJson, result: created.text }
         }
         if (name.startsWith('sandbox_')) {
-          const result = await runSandboxTool(name, argsJson, get().sandboxProjectId)
+          // 自由模式没有固定作用域，让工具按 args.project 自己找；项目内仍然锁当前作品
+          const mode = resolveSandboxMode(
+            get().sessions.find((s) => s.id === get().currentId),
+            Boolean(get().config.creativeMode),
+            get().config.sandboxMode
+          )
+          const result = await runSandboxTool(name, argsJson, get().sandboxProjectId, undefined, {
+            multi: sandboxMulti(mode),
+          })
           // 写类操作要让作品页重新读盘；list / read 不用
           if (name !== 'sandbox_list' && name !== 'sandbox_read') get().bumpSandbox()
           return { id, name, arguments: argsJson, result }
@@ -1268,6 +1360,94 @@ export const useApp = create<AppState>()((set, get) => {
       ),
     clearSandboxErrors: () => set({ sandboxErrors: [] }),
     bumpSandbox: () => set({ sandboxRevision: get().sandboxRevision + 1 }),
+    async sendSandbox(messages, origin, opts) {
+      const repo = getRepo()
+      const sessionId = origin.sessionId
+      const config = get().config
+      const target = resolveSandboxTarget(config, { model: undefined })
+      if (!target) throw new Error('还没配置可用的服务商 / Key')
+
+      // 只发作品自己给的：它说棋盘是什么，就问棋盘
+      const fresh = messages
+        .filter((m) => m.role !== 'system' && m.content.trim())
+        .map((m) => ({ role: m.role, content: m.content }))
+      if (fresh.length === 0) throw new Error('没有可发送的内容')
+      const question = [...fresh].reverse().find((m) => m.role === 'user')?.content ?? ''
+
+      /*
+       * 不打断：这条会话正在生成时，等它说完再轮到自己。
+       * 同时点发送的两句话不该抢同一个上下文——顺序乱了，模型看到的就是错的时间线。
+       */
+      const waitSince = Date.now()
+      while (get().streamingTurnId && Date.now() - waitSince < 120_000) {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+      if (get().streamingTurnId) throw new Error('这条会话还在生成，等它说完再问')
+
+      const turns = await repo.listTurns(sessionId)
+      const turn: ChatTurn = {
+        id: newId(),
+        sessionId,
+        idx: turns.length,
+        active: 0,
+        createdAt: Date.now(),
+        variants: [
+          {
+            user: { content: question },
+            origin: { kind: 'sandbox', projectId: origin.projectId, projectName: origin.projectName },
+          },
+        ],
+      }
+
+      /*
+       * 沿用 = 接管这条会话的下一轮。
+       *
+       * 会话聊到第 10 轮，作品这一问就是第 11 轮——前 10 轮本来就在，不需要谁「发」给它。
+       * 历史用会话自己的 wireHistory 构建（不是另造一份），作品给的内容接在最后。
+       */
+      const history = wireHistory(turns, turn.idx - 1, config.imageResendTurns ?? 2)
+      const controller = opts?.signal ? null : new AbortController()
+      let text = ''
+      for await (const delta of streamChat(
+        [...history, ...fresh],
+        sandboxChatConfig(target, { messages: [], system: opts?.system }),
+        opts?.signal ?? controller!.signal
+      )) {
+        if (delta.content) {
+          text += delta.content
+          opts?.onDelta?.(delta.content)
+        }
+      }
+
+      // 记账：成功才写，会话里不会留一条没人回的消息。
+      // 不在这里 set turns——那会让预览 iframe 重建，回答还没送回页面就丢了。
+      // 由调用方先把 DONE 发回去，再 reloadTurns 刷新聊天记录。
+      // 工具产生的轮次在 wireHistory 里带【工具记录】前缀，模型不会把它们当用户的话。
+      turn.variants[0].assistant = { content: text, model: target.model }
+      await repo.appendTurn(turn)
+      return text
+    },
+    async reloadTurns() {
+      const id = get().currentId
+      if (!id) return
+      const turns = await getRepo().listTurns(id)
+      // 读的过程里用户可能切了会话，别把 A 的记录贴到 B 上
+      if (get().currentId === id) set({ turns })
+    },
+    async setSandboxMode(mode) {
+      const id = get().currentId
+      if (!id) return
+      await getRepo().setSessionSandboxMode(id, mode)
+      set({
+        sessions: get().sessions.map((s) => {
+          if (s.id !== id) return s
+          const next: Session = { ...s }
+          if (mode === null) delete next.sandboxMode
+          else next.sandboxMode = mode
+          return next
+        }),
+      })
+    },
     setSettings: (open) => set({ settingsOpen: open }),
 
     createFolder(area, name) {

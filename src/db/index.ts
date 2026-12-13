@@ -27,6 +27,11 @@ export interface SandboxProject {
     temperature?: number
     /** 单次输出上限；空 = 服务商默认 */
     maxTokens?: number
+    /**
+     * 桥：把作品接到哪条会话上。设了就共用那条会话的历史，
+     * 模型回退到全局配置（会话本身不带模型），并且这次问答会写回那条会话。
+     */
+    bridgeSessionId?: string
   }
   /** 显式建的空目录：文件路径推导不出来的目录（空文件夹）靠它保留 */
   folders?: string[]
@@ -81,6 +86,9 @@ function trimSnapshots(list: SandboxSnapshot[]): SandboxSnapshot[] {
   return list.filter((snap) => keep.has(snap.id))
 }
 
+/** 创造模式的权限：锁一个作品 / 跨作品 / 显式关闭。定义在数据层，因为它是会话字段 */
+export type SandboxMode = 'project' | 'free' | 'off'
+
 export interface Session {
   id: string
   title: string
@@ -103,6 +111,11 @@ export interface Session {
   variables?: Record<string, unknown>
   /** 酒馆式群聊配置；没有表示单聊（老会话挂多张卡时按默认群聊处理） */
   group?: GroupConfig
+  /**
+   * 这条会话的创造模式权限：'project' 只能改当前作品、'free' 可以跨作品、'off' 显式关掉。
+   * 缺省表示还没选过，跟随全局设置——老会话都走这条，所以不动存储也能平滑迁移。
+   */
+  sandboxMode?: SandboxMode
 }
 
 export interface TurnUser {
@@ -158,6 +171,11 @@ export interface TurnVariant {
    * 不一定还是它当时依赖的那条。老记录没有这个字段，只能退回当前链。
    */
   path?: number[]
+  /**
+   * 这轮的来源。有值表示不是用户直接打的，而是某个作品通过桥问的一次 AI：
+   * 记录里渲染成一条分隔线状态，不进正常气泡；历史里照样参与上下文。
+   */
+  origin?: { kind: 'sandbox'; projectId: string; projectName?: string }
 }
 
 export interface ChatTurn {
@@ -202,6 +220,8 @@ export interface Repo {
   ): Promise<Session>
   renameSession(id: string, title: string, lock?: boolean): Promise<void>
   setSessionPack(id: string, packId: string): Promise<void>
+  /** 会话的创造模式权限；传 null 清掉，恢复成跟随全局 */
+  setSessionSandboxMode(id: string, mode: SandboxMode | null): Promise<void>
   /** 补挂设定：会话已经建好、但还没说话时用（起始页勾卡后直接发送） */
   setSessionSettings(id: string, settingIds: string[]): Promise<void>
   setSessionVariables(id: string, variables: Record<string, unknown>): Promise<void>
@@ -231,6 +251,11 @@ export interface Repo {
   setSandboxModel(id: string, model: SandboxProject['model'] | null): Promise<void>
   deleteSandboxProject(id: string): Promise<void>
   listSandboxFiles(projectId: string): Promise<SandboxFile[]>
+  /**
+   * 只数个数，不取内容。作品列表要显示「4 文件」，但 listSandboxFiles 会把整份内容一起读出来，
+   * 大作品上是几 MB 的事；这里只让库回答一个数字。
+   */
+  countSandboxFiles(projectId: string): Promise<number>
   /** 写文件（有则覆盖），同时把项目的 updatedAt 推到当前时间 */
   putSandboxFile(projectId: string, path: string, content: string): Promise<void>
   deleteSandboxFile(projectId: string, path: string): Promise<void>
@@ -389,6 +414,18 @@ export function createLocalRepo(): Repo {
       writeJson(
         SESSIONS,
         readJson<Session[]>(SESSIONS, []).map((s) => (s.id === id ? { ...s, packId } : s))
+      )
+    },
+    async setSessionSandboxMode(id, mode) {
+      writeJson(
+        SESSIONS,
+        readJson<Session[]>(SESSIONS, []).map((s) => {
+          if (s.id !== id) return s
+          const next: Session = { ...s }
+          if (mode === null) delete next.sandboxMode
+          else next.sandboxMode = mode
+          return next
+        })
       )
     },
     async setSessionSettings(id, settingIds) {
@@ -565,6 +602,9 @@ export function createLocalRepo(): Repo {
         .filter((f) => f.projectId === projectId)
         .sort((a, b) => a.path.localeCompare(b.path))
     },
+    async countSandboxFiles(projectId) {
+      return readJson<SandboxFile[]>(SANDBOX_FILES, []).filter((f) => f.projectId === projectId).length
+    },
     putSandboxFile: writeFile,
     async deleteSandboxFile(projectId, path) {
       writeJson(
@@ -675,7 +715,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   recap TEXT,
   title_locked INTEGER,
   variables TEXT,
-  group_config TEXT
+  group_config TEXT,
+  sandbox_mode TEXT
 );
 CREATE TABLE IF NOT EXISTS turns (
   id TEXT PRIMARY KEY NOT NULL,
@@ -745,6 +786,7 @@ export async function createSqliteRepo(): Promise<Repo> {
   await db.execute('ALTER TABLE sessions ADD COLUMN setting_ids TEXT').catch(() => undefined)
   await db.execute('ALTER TABLE sessions ADD COLUMN prompt_id TEXT').catch(() => undefined)
   await db.execute('ALTER TABLE sessions ADD COLUMN recap TEXT').catch(() => undefined)
+  await db.execute('ALTER TABLE sessions ADD COLUMN sandbox_mode TEXT').catch(() => undefined)
   await db.execute('ALTER TABLE sessions ADD COLUMN title_locked INTEGER').catch(() => undefined)
   await db.execute('ALTER TABLE sessions ADD COLUMN variables TEXT').catch(() => undefined)
   await db.execute('ALTER TABLE sessions ADD COLUMN group_config TEXT').catch(() => undefined)
@@ -802,7 +844,7 @@ export async function createSqliteRepo(): Promise<Repo> {
   return {
     async listSessions() {
       const res = await db.query(
-        'SELECT id, title, updated_at, system_prompt, pack_id, character_id, setting_ids, prompt_id, recap, title_locked, variables, group_config FROM sessions ORDER BY updated_at DESC'
+        'SELECT id, title, updated_at, system_prompt, pack_id, character_id, setting_ids, prompt_id, recap, title_locked, variables, group_config, sandbox_mode FROM sessions ORDER BY updated_at DESC'
       )
       return (res.values ?? []).map((row: Record<string, unknown>) => ({
         id: String(row.id),
@@ -817,6 +859,10 @@ export async function createSqliteRepo(): Promise<Repo> {
         ...(Number(row.title_locked) === 1 ? { titleLocked: true } : {}),
         ...parseVariables(row.variables),
         ...parseGroup(row.group_config),
+        // 只认三个合法值；老库或手改出来的脏值一律当没设，回到「跟随全局」
+        ...(row.sandbox_mode === 'project' || row.sandbox_mode === 'free' || row.sandbox_mode === 'off'
+          ? { sandboxMode: row.sandbox_mode as SandboxMode }
+          : {}),
       }))
     },
     async createSession(title, systemPrompt, packId, settingIds, promptId, recap) {
@@ -840,6 +886,9 @@ export async function createSqliteRepo(): Promise<Repo> {
     },
     async setSessionPack(id, packId) {
       await db.run('UPDATE sessions SET pack_id = ? WHERE id = ?', [packId, id])
+    },
+    async setSessionSandboxMode(id, mode) {
+      await db.run('UPDATE sessions SET sandbox_mode = ? WHERE id = ?', [mode, id])
     },
     async setSessionSettings(id, settingIds) {
       await db.run('UPDATE sessions SET setting_ids = ?, updated_at = ? WHERE id = ?', [
@@ -1032,6 +1081,10 @@ export async function createSqliteRepo(): Promise<Repo> {
         content: String(row.content),
         updatedAt: Number(row.updated_at),
       }))
+    },
+    async countSandboxFiles(projectId) {
+      const res = await db.query('SELECT COUNT(*) AS n FROM sandbox_files WHERE project_id = ?', [projectId])
+      return Number((res.values ?? [])[0]?.n ?? 0)
     },
     putSandboxFile: writeFile,
     async deleteSandboxFile(projectId, path) {

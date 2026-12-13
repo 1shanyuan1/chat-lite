@@ -25,10 +25,17 @@ import {
   FS_MAX_TOTAL,
   parseSandboxCommand,
 } from '@/chat/sandbox-bridge'
-import { beginSandboxCall, endSandboxCall, resolveSandboxTarget, runSandboxAi, takeSandboxQuota } from '@/chat/sandbox-ai'
+import {
+  beginSandboxCall,
+  endSandboxCall,
+  resolveSandboxTarget,
+  runSandboxAi,
+  takeSandboxQuota,
+} from '@/chat/sandbox-ai'
 import { ChevronLeftIcon, DownloadIcon, RefreshIcon } from './icons'
 import Sheet from './Sheet'
 import AuxModelPicker, { useProviderModels } from './aux-model-picker'
+import BridgePicker from './BridgePicker'
 import type { AuxiliaryModel, ChatConfig } from '@/chat/client'
 import { resolveProtocol } from '@/chat/protocol'
 import { reasoningEfforts } from '@/chat/reasoning/resolve'
@@ -142,6 +149,20 @@ function Workspace({ projectId }: { projectId: string }) {
     [previewFiles, project?.entry]
   )
 
+  /*
+   * 预览文档：默认跟着 bundle，但有 AI 请求在途时先按住不换。
+   * 作品里的 cl.ai 是「等一会儿才有回答」的，这几秒里若文件被改（AI 自己改的、
+   * 或用户切了代码页编辑），bundle 一变 iframe 就重载，页面里等回答的回调全清掉——
+   * 回答后来写回了记录，作品却一直转圈。等请求回来再换文档就没这问题。
+   */
+  const inFlightRef = useRef(0)
+  const bundleRef = useRef(bundle)
+  bundleRef.current = bundle
+  const [shownBundle, setShownBundle] = useState(bundle)
+  useEffect(() => {
+    if (inFlightRef.current === 0) setShownBundle(bundle)
+  }, [bundle])
+
   /** 把草稿落库；切预览、导出、返回前都调一次 */
   const commit = async (): Promise<SandboxFile[]> => {
     if (!project) return files
@@ -172,8 +193,19 @@ function Workspace({ projectId }: { projectId: string }) {
       const command = parseSandboxCommand(event.data)
       const pid = projectRef.current?.id
       if (!command || !pid) return
-      const reply = (payload: Record<string, unknown>) =>
-        frameRef.current?.contentWindow?.postMessage(payload, '*')
+      /*
+       * 回投绑定「发起请求的那个 window」，不是 frameRef.current。
+       * 等模型这几秒里用户可能改了文件/切了视图 → iframe 重建 → frameRef 指向新的，
+       * 回答发过去就没人认领，作品一直转圈（实测就是这样：记录写回了，页面没反应）。
+       */
+      const targetWindow = event.source as Window
+      const reply = (payload: Record<string, unknown>) => {
+        try {
+          targetWindow.postMessage(payload, '*')
+        } catch {
+          // 那个窗口已经关了，回不回都无所谓
+        }
+      }
 
       if (command.kind === 'kv-get') {
         try {
@@ -279,17 +311,42 @@ function Workspace({ projectId }: { projectId: string }) {
       const controller = new AbortController()
       abortsRef.current.set(command.reqId, controller)
       setAiBusy((n) => n + 1)
+      // 请求期间按住预览文档，别让文件变动把 iframe 换掉；回答送回后再放行
+      inFlightRef.current += 1
       let text = ''
+      // 作品接了会话：接管那条会话的下一轮、写完记账；否则还是独立一问一答
+      const bridged = projectRef.current
+      const bridgeSessionId = bridged?.model?.bridgeSessionId?.trim() ?? ''
+      const request = { messages: command.messages, system: command.system, temperature: command.temperature }
       try {
-        for await (const delta of runSandboxAi(
-          target,
-          { messages: command.messages, system: command.system, temperature: command.temperature },
-          controller.signal
-        )) {
-          text += delta
-          reply({ __cl: BRIDGE_AI_CHUNK, reqId: command.reqId, delta })
+        if (bridged && bridgeSessionId) {
+          /*
+           * 走桥：作品接管这条会话的下一轮。
+           * 前文用会话自己的方式接上，作品给的这几句接在末尾；回答记回会话。
+           * 工具记录会带【工具记录·…非用户发言】前缀，模型不会把棋盘 JSON 当用户的话。
+           */
+          const answer = await useApp.getState().sendSandbox(
+            command.messages,
+            { sessionId: bridgeSessionId, projectId: bridged.id, projectName: bridged.name },
+            {
+              system: command.system,
+              signal: controller.signal,
+              onDelta: (delta) => {
+                text += delta
+                reply({ __cl: BRIDGE_AI_CHUNK, reqId: command.reqId, delta })
+              },
+            }
+          )
+          reply({ __cl: BRIDGE_AI_DONE, reqId: command.reqId, text: answer })
+          // 回答先送回页面，再刷新聊天记录——反过来会让预览 iframe 重建、回调丢掉
+          void useApp.getState().reloadTurns()
+        } else {
+          for await (const delta of runSandboxAi(target, request, controller.signal)) {
+            text += delta
+            reply({ __cl: BRIDGE_AI_CHUNK, reqId: command.reqId, delta })
+          }
+          reply({ __cl: BRIDGE_AI_DONE, reqId: command.reqId, text })
         }
-        reply({ __cl: BRIDGE_AI_DONE, reqId: command.reqId, text })
       } catch (e) {
         const message = controller.signal.aborted ? '已取消' : e instanceof Error ? e.message : String(e)
         reply({ __cl: BRIDGE_AI_ERROR, reqId: command.reqId, message })
@@ -297,6 +354,9 @@ function Workspace({ projectId }: { projectId: string }) {
         abortsRef.current.delete(command.reqId)
         endSandboxCall(pid)
         setAiBusy((n) => Math.max(0, n - 1))
+        inFlightRef.current = Math.max(0, inFlightRef.current - 1)
+        // 请求都结束了，才把期间攒下的文件改动应用到预览
+        if (inFlightRef.current === 0) setShownBundle(bundleRef.current)
       }
     }
 
@@ -521,7 +581,9 @@ function Workspace({ projectId }: { projectId: string }) {
     if (!project) return
     const base = project.model ?? { baseUrl: '', model: '' }
     const next = { ...base, ...patch }
-    const value = next.model?.trim() ? next : null
+    // 「有没有配置过」不能只看模型名：接了桥的作品本来就不指定模型名，只看模型名会把桥一起清掉
+    const configured = Boolean(next.model?.trim()) || Boolean(next.bridgeSessionId?.trim())
+    const value = configured ? next : null
     await getRepo().setSandboxModel(project.id, value)
     setProject({ ...project, model: value ?? undefined })
   }
@@ -611,7 +673,7 @@ function Workspace({ projectId }: { projectId: string }) {
               title={`${project.name} 预览`}
               // 不给 allow-same-origin：拿不到父页面与存储；外链仍然放行（用户要求）
               sandbox="allow-scripts allow-forms allow-modals"
-              srcDoc={bundle.html}
+              srcDoc={shownBundle.html}
               className="min-h-0 w-full flex-1 border-0 bg-white"
             />
           ) : (
@@ -1081,18 +1143,60 @@ function ModelPanel({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-3">
-      <AuxModelPicker
-        title="作品里调用 AI 时用它"
-        hint="只影响这个作品：聊天用什么模型、全局默认是什么，都不受它影响。留空就跟着全局走。"
-        value={model?.model ? { enabled: true, baseUrl: model.baseUrl, model: model.model } : undefined}
-        onChange={onPick}
-        current={config}
-        showToggle={false}
+      <BridgePicker
+        value={model?.bridgeSessionId}
+        // 接了桥就不指定模型名：模型跟着那条对话走；断开时一并清空，让用户重新选
+        onChange={(id) => onPatch({ bridgeSessionId: id, baseUrl: '', model: '' })}
       />
 
-      <div className="rounded-lg bg-neutral-50 p-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs text-neutral-600">思考</span>
+      {model?.bridgeSessionId?.trim() ? (
+        /*
+         * 沿用会话时不许换模型：它问的是那条会话，答的也该是那条会话的模型。
+         * 想换就先把桥断开，再单独指定——两件事不能同时成立。
+         */
+        <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-2">
+          <p className="text-[11px] text-neutral-600">沿用这条会话 · 模型跟它一致，不能单独换</p>
+          <div className="mt-1.5 space-y-0.5 text-[10px] text-neutral-500">
+            <p className="truncate">
+              模型：<span className="text-neutral-800">{config.model || '（未设置）'}</span>
+            </p>
+            <p className="truncate" title={config.baseUrl}>
+              地址：<span className="text-neutral-800">{config.baseUrl || '（未设置）'}</span>
+            </p>
+            {config.reasoningLevel && (
+              <p>
+                思考：<span className="text-neutral-800">{efforts.find((e) => e.id === config.reasoningLevel)?.label ?? config.reasoningLevel}</span>
+              </p>
+            )}
+            {config.temperature != null && (
+              <p>
+                温度：<span className="text-neutral-800">{config.temperature}</span>
+              </p>
+            )}
+            {config.maxTokens != null && (
+              <p>
+                上限：<span className="text-neutral-800">{config.maxTokens}</span>
+              </p>
+            )}
+          </div>
+          <p className="mt-1.5 text-[10px] leading-relaxed text-neutral-400">要换模型就先断开，再单独指定。</p>
+        </div>
+      ) : (
+        <AuxModelPicker
+          title="作品里调用 AI 时用它"
+          hint="只影响这个作品：聊天用什么模型、全局默认是什么，都不受它影响。留空就跟着全局走。"
+          value={model?.model ? { enabled: true, baseUrl: model.baseUrl, model: model.model } : undefined}
+          onChange={onPick}
+          current={config}
+          showToggle={false}
+        />
+      )}
+
+      {/* 接了会话就只有上面那份只读配置：下面的档位/温度是作品自己的，别混在一起 */}
+      {!model?.bridgeSessionId?.trim() && (
+        <div className="rounded-lg bg-neutral-50 p-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-neutral-600">思考</span>
           <span className="text-[10px] text-neutral-400">
             {efforts.length === 0 ? '这个模型不支持' : model?.reasoning ? '' : '跟服务商默认'}
           </span>
@@ -1155,6 +1259,7 @@ function ModelPanel({
           聊天那边不受影响。清空输入框就是「用默认」。
         </p>
       </div>
+      )}
     </div>
   )
 }
