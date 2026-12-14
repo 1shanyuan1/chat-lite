@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import type { SandboxFile, SandboxProject, SandboxSnapshot } from '@/db'
 import { getRepo } from '@/db/runtime'
 import { useApp } from '@/chat/store'
@@ -9,6 +9,7 @@ import {
   normalizePath,
   SANDBOX_ERROR_TYPE,
   SANDBOX_READY_TYPE,
+  type BundleResult,
 } from '@/chat/sandbox'
 import { importFiles } from '@/chat/sandbox-import'
 import { buildFileTree, type FileTreeNode } from '@/chat/sandbox-tree'
@@ -62,6 +63,12 @@ function Workspace({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<SandboxProject | null>(null)
   const [files, setFiles] = useState<SandboxFile[]>([])
   const [loading, setLoading] = useState(true)
+  /**
+   * 读到文件之后再挂 iframe（晚一帧）。
+   * 面板还没量出高度的首帧就塞 srcDoc，页面按 0 高布局、之后也不会自己重排，
+   * 实测「导入项目」时就是一片白 —— 等 180ms 再挂，先给个占位。
+   */
+  const [armed, setArmed] = useState(false)
   const [activePath, setActivePath] = useState('index.html')
   /** 未保存的编辑，按路径存：切文件不丢草稿，切到预览时统一落库 */
   const [edits, setEdits] = useState<Record<string, string>>({})
@@ -112,6 +119,16 @@ function Workspace({ projectId }: { projectId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId])
 
+  // 晚一帧挂 iframe：loading 结束（文件读齐、面板有高度了）再放行
+  useEffect(() => {
+    if (loading) {
+      setArmed(false)
+      return
+    }
+    const timer = window.setTimeout(() => setArmed(true), 180)
+    return () => window.clearTimeout(timer)
+  }, [loading])
+
   // 对话里的工具改过文件：丢掉未保存的草稿，重新读盘。AI 的版本优先——
   // 用户要的就是「我说话，它改」，这时候还拿旧草稿覆盖回去只会让人困惑。
   useEffect(() => {
@@ -159,9 +176,22 @@ function Workspace({ projectId }: { projectId: string }) {
   const bundleRef = useRef(bundle)
   bundleRef.current = bundle
   const [shownBundle, setShownBundle] = useState(bundle)
+  /*
+   * 换文档就换元素：同一个 iframe 上改 srcDoc，浏览器会复用旧文档（启动脚本不再跑，
+   * 看着就是白屏或还是上一页）。key 一变 React 换新元素，等于真重开一次。
+   * 同一份 html 不动元素——动了等于白丢页面里的状态（比如刚打完的棋盘）。
+   */
+  const [docKey, setDocKey] = useState(0)
+  const shownHtmlRef = useRef(shownBundle.html)
+  const showDoc = useCallback((next: BundleResult) => {
+    if (next.html === shownHtmlRef.current) return
+    shownHtmlRef.current = next.html
+    setShownBundle(next)
+    setDocKey((n) => n + 1)
+  }, [])
   useEffect(() => {
-    if (inFlightRef.current === 0) setShownBundle(bundle)
-  }, [bundle])
+    if (inFlightRef.current === 0) showDoc(bundle)
+  }, [bundle, showDoc])
 
   /** 把草稿落库；切预览、导出、返回前都调一次 */
   const commit = async (): Promise<SandboxFile[]> => {
@@ -356,7 +386,7 @@ function Workspace({ projectId }: { projectId: string }) {
         setAiBusy((n) => Math.max(0, n - 1))
         inFlightRef.current = Math.max(0, inFlightRef.current - 1)
         // 请求都结束了，才把期间攒下的文件改动应用到预览
-        if (inFlightRef.current === 0) setShownBundle(bundleRef.current)
+        if (inFlightRef.current === 0) showDoc(bundleRef.current)
       }
     }
 
@@ -365,7 +395,7 @@ function Workspace({ projectId }: { projectId: string }) {
     }
     window.addEventListener('message', handler)
     return () => window.removeEventListener('message', handler)
-  }, [])
+  }, [showDoc])
 
   // 关掉作品页时，还在跑的模型请求也要停：没人收结果了，继续烧钱没意义
   useEffect(() => {
@@ -407,7 +437,7 @@ function Workspace({ projectId }: { projectId: string }) {
       if (!readyRef.current) setCold(true)
     }, 4000)
     return () => window.clearTimeout(timer)
-  }, [view, running, runToken, bundle.html])
+  }, [view, running, runToken, docKey])
 
   useEffect(() => {
     if (adding) newPathRef.current?.focus()
@@ -666,23 +696,27 @@ function Workspace({ projectId }: { projectId: string }) {
 
       <div className="relative flex min-h-0 flex-1 flex-col">
         {view === 'preview' ? (
-          running ? (
-            <iframe
-              ref={frameRef}
-              key={runToken}
-              title={`${project.name} 预览`}
-              // 不给 allow-same-origin：拿不到父页面与存储；外链仍然放行（用户要求）
-              sandbox="allow-scripts allow-forms allow-modals"
-              srcDoc={shownBundle.html}
-              className="min-h-0 w-full flex-1 border-0 bg-white"
-            />
-          ) : (
+          !running ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
               <p className="text-xs text-neutral-400">已停止。页面里的脚本也跟着停了。</p>
               <button className="rounded-lg bg-neutral-900 px-4 py-2 text-xs text-white" onClick={rerun}>
                 重新运行
               </button>
             </div>
+          ) : !armed ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center bg-white text-[11px] text-neutral-400">
+              正在准备预览…
+            </div>
+          ) : (
+            <iframe
+              ref={frameRef}
+              key={`${runToken}-${docKey}`}
+              title={`${project.name} 预览`}
+              // 不给 allow-same-origin：拿不到父页面与存储；外链仍然放行（用户要求）
+              sandbox="allow-scripts allow-forms allow-modals"
+              srcDoc={shownBundle.html}
+              className="min-h-0 w-full flex-1 border-0 bg-white"
+            />
           )
         ) : view === 'code' ? (
           <>
