@@ -11,6 +11,28 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '2026.12.15.1',
+    date: '2026-12-15',
+    items: [
+      '### 作品能发图给模型看了',
+      '- `window.cl.ai` 的 `content` 支持内容片段数组：`[{ type: "text", text: "…" }, { type: "image_url", image_url: { url: "data:image/jpeg;base64,…" } }]`；老作品只传字符串的行为完全不变',
+      '- 图片走宿主已有的多模态通道（OpenAI / Anthropic / Gemini 三家协议各自转换），不再被压成 `[object Object]`',
+      '- 预算独立：单张 ≤2MB base64、一次最多 4 张、单次总量 ≤6MB；白名单只收 jpeg / png / webp 的 data URL 或 `https://` 地址，`javascript:`、`http:`、带账号密码的地址一律拒绝',
+      '- 超限、格式不对、图片不合法都会回一条带原因的错误，不再静默让作品等到 120 秒超时',
+      '',
+      '### 作品接会话时图片落进记录',
+      '- 作品沿用一条会话时，发来的图片落成这一轮的附件：聊天记录里看得到，下一轮历史照常带上，并按图片保留轮数自动过期',
+      '- 模型能不能看图只按厂商声明做标识（模型列表里的「图 ·」），不做硬拦截，由用户自己判断',
+      '- 新增「允许作品发网络图片」开关（抽屉 → 沙盒页底部，默认关闭）：打开后作品可给 `https` 图片地址，由 App 代下（15 秒超时、≤1.5MB、按文件头认格式）；关闭时只收 data URL',
+      '',
+      '### 作品文件格式补齐（window.cl.fs）',
+      '- `cl.fs.write` 现在收 Blob / File / ArrayBuffer / TypedArray / DataView；二进制只允许写到图片 / 字体 / 音视频这类路径（如 img/a.png），按 base64 存进文件表',
+      '- 新增 `cl.fs.readDataUrl(path)`：读成能直接塞进 `img.src` 的 data URL',
+      '- 二进制写文本路径、写自己的代码文件、非法 base64 等等都会明确说原因；二进制写入与读取都走同一套 MIME 表',
+      '- 作品的提示词说明补上了图片片段与二进制写法；自检 1147 项全过',
+    ],
+  },
+  {
     version: '2026.12.14.1',
     date: '2026-12-14',
     items: [

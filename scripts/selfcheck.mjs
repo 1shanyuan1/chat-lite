@@ -3209,11 +3209,26 @@ ok((await repo.listSandboxFiles(workspace.id)).length === 0, '删项目连带删
 
 section('沙盒桥 / 玩具调模型')
 
-const { parseSandboxCommand, withSandboxSdk, SANDBOX_SDK, AI_MAX_MESSAGES } =
-  await import('@/chat/sandbox-bridge')
-const { resolveSandboxTarget, sandboxChatConfig, takeSandboxQuota, resetSandboxLimits } = await import(
-  '@/chat/sandbox-ai'
-)
+const {
+  parseSandboxCommand,
+  parseSandboxCommandDetailed,
+  withSandboxSdk,
+  SANDBOX_SDK,
+  AI_MAX_MESSAGES,
+  AI_MAX_IMAGE_CHARS,
+  AI_MAX_IMAGE_TOTAL_CHARS,
+  FS_MAX_FILE,
+} = await import('@/chat/sandbox-bridge')
+const {
+  resolveSandboxTarget,
+  sandboxChatConfig,
+  takeSandboxQuota,
+  resetSandboxLimits,
+  resolveSandboxAiMessages,
+  toSandboxWire,
+  parseImageDataUrl,
+  REMOTE_IMAGE_MAX_BYTES,
+} = await import('@/chat/sandbox-ai')
 
 ok(
   parseSandboxCommand({ __cl: 'cl-ai', reqId: 'r1', messages: [{ role: 'user', content: 'hi' }] })?.kind === 'ai',
@@ -3279,6 +3294,138 @@ ok(withSandboxSdk('<html><head></head><body></body></html>').includes('window.cl
 ok(withSandboxSdk('<p>裸片段</p>').includes('window.cl = {'), '没有 head 时也能注入 SDK')
 ok(SANDBOX_SDK.includes('cl-ai') && SANDBOX_SDK.includes('cl-kv-get'), 'SDK 里带 AI 与 KV 两条通道')
 ok(SANDBOX_SDK.includes('window.parent !== window'), 'SDK 能判断自己不在沙盒里（导出的单文件降级）')
+
+section('沙盒桥：多模态与二进制文件')
+
+const mmPx = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+const mmCmd = parseSandboxCommand({
+  __cl: 'cl-ai',
+  reqId: 'r1',
+  messages: [
+    { role: 'user', content: [{ type: 'text', text: '这是哪' }, { type: 'image_url', image_url: { url: mmPx } }] },
+  ],
+})
+ok(
+  mmCmd?.kind === 'ai' &&
+    mmCmd.messages[0].content === '这是哪' &&
+    mmCmd.messages[0].images?.length === 1 &&
+    mmCmd.messages[0].images[0] === mmPx,
+  '桥：content 数组（text + image_url）解析出文字与图片引用'
+)
+ok(
+  parseSandboxCommand({ __cl: 'cl-ai', reqId: 'r1', messages: [{ role: 'user', content: 'hi' }] })?.messages[0].images === undefined,
+  '桥：老的字符串 content 行为不变（没有 images 字段）'
+)
+ok(
+  parseSandboxCommand({
+    __cl: 'cl-ai',
+    reqId: 'r1',
+    messages: [{ role: 'user', content: '看图' }, { role: 'assistant', content: [{ type: 'image_url', image_url: 'https://example.com/a.png' }] }],
+  })?.kind === 'ai',
+  '桥：https 图片地址能解析（开关由宿主判断）'
+)
+const mmBadUrl = parseSandboxCommandDetailed({
+  __cl: 'cl-ai',
+  reqId: 'r9',
+  messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'javascript:alert(1)' } }] }],
+})
+ok(
+  !mmBadUrl.ok && mmBadUrl.reject?.channel === 'ai' && mmBadUrl.reject.reqId === 'r9' && mmBadUrl.reject.reason.includes('https'),
+  '桥：javascript: 图片地址被拒，并回带原因的错误（不是静默丢）'
+)
+ok(
+  parseSandboxCommand({ __cl: 'cl-ai', reqId: 'r1', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'http://example.com/a.png' } }] }] }) === null,
+  '桥：http（非 https）图片地址被拒'
+)
+const mmBadType = parseSandboxCommandDetailed({
+  __cl: 'cl-ai',
+  reqId: 'r2',
+  messages: [{ role: 'user', content: [{ type: 'input_file', file: {} }] }],
+})
+ok(!mmBadType.ok && mmBadType.reject?.reason.includes('不认识'), '桥：不认识的 content 片段类型被拒并说明')
+ok(
+  parseSandboxCommand({ __cl: 'cl-ai', reqId: 'r1', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' } }] }] }) === null,
+  '桥：白名单外的图片 MIME（gif）被拒'
+)
+const mmFive = Array.from({ length: 5 }, () => ({ type: 'image_url', image_url: { url: mmPx } }))
+const mmFiveRes = parseSandboxCommandDetailed({ __cl: 'cl-ai', reqId: 'r3', messages: [{ role: 'user', content: mmFive }] })
+ok(!mmFiveRes.ok && mmFiveRes.reject?.reason.includes('4 张'), '桥：一次超过 4 张图片被拒并说明')
+const mmHuge = 'data:image/png;base64,' + 'A'.repeat(AI_MAX_IMAGE_CHARS)
+const mmHugeRes = parseSandboxCommandDetailed({
+  __cl: 'cl-ai',
+  reqId: 'r4',
+  messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: mmHuge } }] }],
+})
+ok(!mmHugeRes.ok && mmHugeRes.reject?.reason.includes('太大'), '桥：单张图片超过 2MB 被拒并说明')
+const mmChunk = Math.floor((AI_MAX_IMAGE_TOTAL_CHARS - 100) / 4) + 100
+const mmFour = Array.from({ length: 4 }, () => ({
+  type: 'image_url',
+  image_url: { url: 'data:image/png;base64,' + 'A'.repeat(mmChunk) },
+}))
+const mmTotalRes = parseSandboxCommandDetailed({ __cl: 'cl-ai', reqId: 'r5', messages: [{ role: 'user', content: mmFour }] })
+ok(!mmTotalRes.ok && mmTotalRes.reject?.reason.includes('总量'), '桥：图片总量超过 6MB 被拒并说明')
+ok(
+  parseSandboxCommandDetailed({ __cl: 'cl-nope', reqId: 'r1' }).ok === false &&
+    parseSandboxCommandDetailed({ __cl: 'cl-nope', reqId: 'r1' }).reject === null,
+  '桥：不认识的类型仍然静默（不胡乱回包）'
+)
+
+const mmFsBin = parseSandboxCommand({ __cl: 'cl-fs-write', reqId: 'r1', path: 'img/a.png', content: 'iVBORw0KGgo=', encoding: 'base64' })
+ok(mmFsBin?.kind === 'fs-write' && mmFsBin.encoding === 'base64' && mmFsBin.content === 'iVBORw0KGgo=', '桥：二进制写到图片路径按 base64 收下')
+const mmFsText = parseSandboxCommandDetailed({ __cl: 'cl-fs-write', reqId: 'r1', path: 'data/a.json', content: 'iVBORw0KGgo=', encoding: 'base64' })
+ok(!mmFsText.ok && mmFsText.reject?.reason.includes('二进制'), '桥：二进制写到文本路径被拒并说明')
+const mmFsBad = parseSandboxCommandDetailed({ __cl: 'cl-fs-write', reqId: 'r1', path: 'img/a.png', content: 'not base64!', encoding: 'base64' })
+ok(!mmFsBad.ok && mmFsBad.reject?.reason.includes('base64'), '桥：非法 base64 被拒并说明')
+ok(FS_MAX_FILE === 2_000_000, '桥：单文件上限仍是 2MB 字符')
+ok(SANDBOX_SDK.includes("encoding: 'base64'"), 'SDK 写二进制时带 encoding 标记')
+ok(SANDBOX_SDK.includes('readDataUrl'), 'SDK 有 readDataUrl 读回可用地址')
+ok(SANDBOX_SDK.includes('if (!Array.isArray(content)) content = String'), 'SDK 不再把数组 content 强转成 [object Object]')
+ok(SANDBOX_SDK.includes('instanceof Blob') && SANDBOX_SDK.includes('ArrayBuffer.isView'), 'SDK 认 Blob 与 TypedArray')
+
+const mmInline = parseImageDataUrl(mmPx)
+ok(mmInline?.mime === 'image/png' && mmInline.data.startsWith('iVBOR'), '图片 data URL 拆出 mime 与 base64')
+const mmResolved = await resolveSandboxAiMessages([{ role: 'user', content: '看图', images: [mmPx] }], { allowRemote: false })
+ok(mmResolved[0].images?.[0].mime === 'image/png' && mmResolved[0].images[0].data === mmInline.data, '解析：内嵌图片变成 {mime,data}')
+let mmRemoteErr = ''
+try {
+  await resolveSandboxAiMessages([{ role: 'user', content: '', images: ['https://example.com/a.png'] }], { allowRemote: false })
+} catch (e) {
+  mmRemoteErr = e instanceof Error ? e.message : String(e)
+}
+ok(mmRemoteErr.includes('网络图片'), '解析：开关关着时 https 图片报错（不是静默丢图）')
+const mmFakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const mmRemoteOk = await resolveSandboxAiMessages([{ role: 'user', content: '', images: ['https://example.com/a.png'] }], {
+  allowRemote: true,
+  fetchImage: async () => ({ mime: 'application/octet-stream', bytes: mmFakePng }),
+})
+ok(
+  mmRemoteOk[0].images?.[0].mime === 'image/png' && mmRemoteOk[0].images[0].data === 'iVBORw0KGgo=',
+  '解析：https 图片由宿主下载，按文件头认出 png'
+)
+let mmNotImg = ''
+try {
+  await resolveSandboxAiMessages([{ role: 'user', content: '', images: ['https://example.com/a.txt'] }], {
+    allowRemote: true,
+    fetchImage: async () => ({ mime: 'text/plain', bytes: new Uint8Array([1, 2, 3]) }),
+  })
+} catch (e) {
+  mmNotImg = e instanceof Error ? e.message : String(e)
+}
+ok(mmNotImg.includes('jpeg'), '解析：下载回来不是图片就报错')
+let mmBigErr = ''
+try {
+  await resolveSandboxAiMessages([{ role: 'user', content: '', images: ['https://example.com/big.png'] }], {
+    allowRemote: true,
+    fetchImage: async () => ({ mime: 'image/png', bytes: new Uint8Array(REMOTE_IMAGE_MAX_BYTES + 1) }),
+  })
+} catch (e) {
+  mmBigErr = e instanceof Error ? e.message : String(e)
+}
+ok(mmBigErr.includes('太大'), '解析：网络图片超过上限报错')
+const mmWire = toSandboxWire(mmResolved)
+ok(mmWire.length === 1 && mmWire[0].images?.[0].mime === 'image/png' && mmWire[0].content === '看图', '转协议消息：图片落到 WireMessage.images')
+ok(toSandboxWire([{ role: 'user', content: '   ' }]).length === 0, '转协议消息：纯空白且没图的被过滤')
+ok(toSandboxWire([{ role: 'user', content: '', images: mmResolved[0].images }]).length === 1, '转协议消息：只有图没有字的消息不被过滤')
 
 const noKeyConfig = { baseUrl: 'https://a.example/v1', apiKey: '', model: 'm', systemPrompt: '' }
 ok(resolveSandboxTarget(noKeyConfig) === null, '玩具模型：没 Key 时解析失败')

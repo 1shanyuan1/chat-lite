@@ -5,7 +5,6 @@ import {
   AI_MAX_MESSAGES,
   AI_MAX_SYSTEM_CHARS,
   AI_MAX_TOTAL_CHARS,
-  type SandboxAiMessage,
 } from './sandbox-bridge'
 import { beginSandboxCall, endSandboxCall, resolveSandboxTarget, sandboxChatConfig, takeSandboxQuota } from './sandbox-ai'
 
@@ -20,8 +19,14 @@ import { beginSandboxCall, endSandboxCall, resolveSandboxTarget, sandboxChatConf
  */
 const SCOPE = 'fence'
 
+/** 小页面只发纯文字（图片走作品那条桥），所以不复用 SandboxAiMessage 的 images 字段 */
+export interface FenceAiMessage {
+  role: 'user' | 'assistant' | 'system'
+  content: string
+}
+
 export interface FenceAiRequest {
-  messages: SandboxAiMessage[]
+  messages: FenceAiMessage[]
   system?: string
   temperature?: number
 }
@@ -33,7 +38,7 @@ export interface FenceAiRequest {
 export function parseFenceAi(raw: Record<string, unknown>): FenceAiRequest | null {
   if (!Array.isArray(raw.messages) || raw.messages.length === 0) return null
   if (raw.messages.length > AI_MAX_MESSAGES) return null
-  const messages: SandboxAiMessage[] = []
+  const messages: FenceAiMessage[] = []
   let total = 0
   for (const item of raw.messages) {
     if (!item || typeof item !== 'object') return null

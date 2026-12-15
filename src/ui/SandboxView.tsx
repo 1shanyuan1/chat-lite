@@ -24,14 +24,16 @@ import {
   BRIDGE_KV_OK,
   BRIDGE_KV_RESULT,
   FS_MAX_TOTAL,
-  parseSandboxCommand,
+  parseSandboxCommandDetailed,
 } from '@/chat/sandbox-bridge'
 import {
   beginSandboxCall,
   endSandboxCall,
+  resolveSandboxAiMessages,
   resolveSandboxTarget,
   runSandboxAi,
   takeSandboxQuota,
+  type ResolvedSandboxMessage,
 } from '@/chat/sandbox-ai'
 import { ChevronLeftIcon, DownloadIcon, RefreshIcon } from './icons'
 import Sheet from './Sheet'
@@ -220,9 +222,6 @@ function Workspace({ projectId }: { projectId: string }) {
   useEffect(() => {
     async function handle(event: MessageEvent) {
       if (event.source !== frameRef.current?.contentWindow) return
-      const command = parseSandboxCommand(event.data)
-      const pid = projectRef.current?.id
-      if (!command || !pid) return
       /*
        * 回投绑定「发起请求的那个 window」，不是 frameRef.current。
        * 等模型这几秒里用户可能改了文件/切了视图 → iframe 重建 → frameRef 指向新的，
@@ -236,6 +235,16 @@ function Workspace({ projectId }: { projectId: string }) {
           // 那个窗口已经关了，回不回都无所谓
         }
       }
+
+      const parsed = parseSandboxCommandDetailed(event.data)
+      if (!parsed.ok) {
+        // 格式不对 / 超限：回一句人话，别让作品在 SDK 里干等到超时（cl.ai 默认 120 秒）
+        if (parsed.reject) reply({ __cl: BRIDGE_AI_ERROR, reqId: parsed.reject.reqId, message: parsed.reject.reason })
+        return
+      }
+      const command = parsed.command
+      const pid = projectRef.current?.id
+      if (!pid) return
 
       if (command.kind === 'kv-get') {
         try {
@@ -319,6 +328,17 @@ function Workspace({ projectId }: { projectId: string }) {
         return
       }
 
+      // 图片：data URL 直接拆；https 要设置里放行、由 App 代下（超限 / 不合法 / 下载失败都回人话）
+      let messages: ResolvedSandboxMessage[]
+      try {
+        messages = await resolveSandboxAiMessages(command.messages, {
+          allowRemote: Boolean(useApp.getState().config.sandboxRemoteImages),
+        })
+      } catch (e) {
+        reply({ __cl: BRIDGE_AI_ERROR, reqId: command.reqId, message: e instanceof Error ? e.message : String(e) })
+        return
+      }
+
       const target = resolveSandboxTarget(useApp.getState().config, projectRef.current)
       if (!target) {
         reply({ __cl: BRIDGE_AI_ERROR, reqId: command.reqId, message: '还没配置可用的服务商 / Key' })
@@ -347,7 +367,7 @@ function Workspace({ projectId }: { projectId: string }) {
       // 作品接了会话：接管那条会话的下一轮、写完记账；否则还是独立一问一答
       const bridged = projectRef.current
       const bridgeSessionId = bridged?.model?.bridgeSessionId?.trim() ?? ''
-      const request = { messages: command.messages, system: command.system, temperature: command.temperature }
+      const request = { messages, system: command.system, temperature: command.temperature }
       try {
         if (bridged && bridgeSessionId) {
           /*
@@ -356,7 +376,7 @@ function Workspace({ projectId }: { projectId: string }) {
            * 工具记录会带【工具记录·…非用户发言】前缀，模型不会把棋盘 JSON 当用户的话。
            */
           const answer = await useApp.getState().sendSandbox(
-            command.messages,
+            messages,
             { sessionId: bridgeSessionId, projectId: bridged.id, projectName: bridged.name },
             {
               system: command.system,

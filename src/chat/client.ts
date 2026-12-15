@@ -158,6 +158,12 @@ export interface ChatConfig {
    */
   sandboxModel?: AuxiliaryModel
   /**
+   * 允许作品发网络图片：作品在 cl.ai 的内容片段里给 https 图片地址时，由 App 代下再交给模型。
+   * 关着只收 data: 内嵌图片。打开相当于让作品指挥 App 访问任意外链（作品自己 fetch 受 CORS 管，
+   * App 代下不受），所以默认关、要用户明确打开。
+   */
+  sandboxRemoteImages?: boolean
+  /**
    * LaTeX 公式渲染的额外能力，默认全关（实现见 src/ui/katex-options.ts）：
    * - shim：内置「美化包兼容宏包」（`\mbox`、`\vspace`、符号类垫片）
    * - macros：自定义宏，JSON 或一行一个 \def

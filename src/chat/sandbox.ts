@@ -1,7 +1,8 @@
 import type { SandboxFile } from '@/db'
 import { SANDBOX_ERROR_TYPE, SANDBOX_READY_TYPE, withSandboxSdk } from './sandbox-bridge'
+import { SANDBOX_MIME, extOf, isBinaryPath } from './sandbox-mime'
 
-export { SANDBOX_ERROR_TYPE, SANDBOX_READY_TYPE }
+export { SANDBOX_ERROR_TYPE, SANDBOX_READY_TYPE, isBinaryPath }
 
 /**
  * 沙盒项目的组装器。
@@ -116,40 +117,14 @@ function escAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 }
 
-const MIME: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  avif: 'image/avif',
-  bmp: 'image/bmp',
-  ico: 'image/x-icon',
-  svg: 'image/svg+xml',
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  ogg: 'audio/ogg',
-  mp4: 'video/mp4',
-  webm: 'video/webm',
-  woff: 'font/woff',
-  woff2: 'font/woff2',
-  ttf: 'font/ttf',
-  otf: 'font/otf',
-}
-
-/** 这个路径是不是二进制资源（图片/字体/音视频）。上传与 zip 导入用它决定按 base64 还是文本存 */
-export function isBinaryPath(path: string): boolean {
-  const ext = path.includes('.') ? path.slice(path.lastIndexOf('.') + 1).toLowerCase() : ''
-  return Boolean(MIME[ext]) && ext !== 'svg'
-}
+const MIME = SANDBOX_MIME
 
 /** 二进制资源统一以 base64 存进文件表；这里转成 data URL */
 function asDataUrl(path: string, content: string): string | null {
   const text = String(content ?? '')
   const trimmed = text.trim()
   if (/^data:[^,]*;base64,/i.test(trimmed) || /^data:[^,]+,/i.test(trimmed)) return trimmed
-  const ext = path.includes('.') ? path.slice(path.lastIndexOf('.') + 1).toLowerCase() : ''
-  const mime = MIME[ext]
+  const mime = MIME[extOf(path)]
   if (!mime) return null
   const b64 = text.replace(/\s+/g, '')
   if (!b64 || b64.length > 2_800_000) return null

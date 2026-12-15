@@ -268,6 +268,27 @@ export default function SandboxPanel() {
             />
           </div>
         )}
+        <div className="mt-2 border-t border-neutral-100 pt-2">
+          <button
+            className="flex w-full items-center justify-between gap-2 text-left"
+            onClick={() => saveConfig({ sandboxRemoteImages: !config.sandboxRemoteImages })}
+          >
+            <span className="min-w-0 pr-2">
+              <span className="block text-[11px] text-neutral-600">允许作品发网络图片</span>
+              <span className="mt-0.5 block text-[10px] leading-relaxed text-neutral-400">
+                打开后作品可以在 cl.ai 里直接给 https 图片地址，由 App 代为下载再交给模型（受 1.5 MB 与
+                jpeg / png / webp 限制）。相当于让它指挥 App 访问任意外链，默认关闭。
+              </span>
+            </span>
+            <span
+              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] ${
+                config.sandboxRemoteImages ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
+              }`}
+            >
+              {config.sandboxRemoteImages ? '已开启' : '已关闭'}
+            </span>
+          </button>
+        </div>
         <p className="mt-2 text-[10px] leading-relaxed text-neutral-400">
           作品可以引外链，也可能把数据发到外面。别填密码和 Key。
         </p>

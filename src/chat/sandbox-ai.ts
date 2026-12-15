@@ -1,6 +1,7 @@
 import type { ChatConfig, WireTurn } from '@/chat/client'
 import { streamChat } from '@/chat/client'
 import { keyForProvider } from '@/chat/credentials'
+import { platform } from '@/platform'
 import type { SandboxAiMessage } from './sandbox-bridge'
 
 /**
@@ -71,9 +72,135 @@ const FALLBACK_SYSTEM =
   '你是一个嵌在小工具里的助手。回答要短，直接给结果，不要解释你在做什么，也不要问用户要不要继续。'
 
 export interface SandboxAiRequest {
-  messages: SandboxAiMessage[]
+  messages: ResolvedSandboxMessage[]
   system?: string
   temperature?: number
+}
+
+/* ---------------- 图片：作品给的是地址，宿主要转成 {mime, data} ---------------- */
+
+/** 宿主只认这三种图（和桥的 data URL 白名单一致） */
+export type SandboxImageMime = 'image/jpeg' | 'image/png' | 'image/webp'
+const IMAGE_MIMES: SandboxImageMime[] = ['image/jpeg', 'image/png', 'image/webp']
+
+/** 网络图片解码后的字节上限（≈ 2MB base64） */
+export const REMOTE_IMAGE_MAX_BYTES = 1_500_000
+const REMOTE_IMAGE_TIMEOUT_MS = 15_000
+
+export interface ResolvedImage {
+  mime: SandboxImageMime
+  data: string
+}
+
+/** 解析好、可以直接交给 streamChat 的一条消息 */
+export interface ResolvedSandboxMessage {
+  role: SandboxAiMessage['role']
+  content: string
+  images?: ResolvedImage[]
+}
+
+const DATA_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/
+
+export function parseImageDataUrl(url: string): ResolvedImage | null {
+  const matched = DATA_IMAGE_RE.exec(url)
+  if (!matched) return null
+  return { mime: `image/${matched[1]}` as SandboxImageMime, data: matched[2] }
+}
+
+/** 看文件头认真身，不轻信响应头（有些图床 content-type 写成 application/octet-stream） */
+function sniffImageMime(bytes: Uint8Array): SandboxImageMime | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png'
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'image/webp'
+  }
+  return null
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(binary)
+}
+
+async function fetchRemoteImage(url: string, maxBytes: number): Promise<{ mime: string; bytes: Uint8Array }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REMOTE_IMAGE_TIMEOUT_MS)
+  let res
+  try {
+    res = await platform().fetchBinary(url, maxBytes, controller.signal)
+  } catch (e) {
+    if (controller.signal.aborted) throw new Error('下载图片超时')
+    const message = e instanceof Error ? e.message : String(e)
+    throw new Error(`下载图片失败：${message}`)
+  } finally {
+    clearTimeout(timer)
+  }
+  if (res.status < 200 || res.status >= 300) throw new Error(`图片地址返回 HTTP ${res.status}`)
+  return { mime: res.contentType, bytes: res.bytes }
+}
+
+export interface ResolveImagesOptions {
+  /** 设置 → 沙盒：允许作品发网络图片。关着时 https 地址直接报错 */
+  allowRemote: boolean
+  /** 测试注入；不传走平台层 */
+  fetchImage?: (url: string, maxBytes: number) => Promise<{ mime?: string; bytes: Uint8Array }>
+}
+
+/**
+ * 把作品消息里的图片地址解析成 {mime, data}：data URL 直接拆，https 由宿主代下。
+ * 任何一张不合法/下载失败都整条报错（作品能拿到一句人话），不做静默丢图。
+ */
+export async function resolveSandboxAiMessages(
+  messages: SandboxAiMessage[],
+  options: ResolveImagesOptions
+): Promise<ResolvedSandboxMessage[]> {
+  const out: ResolvedSandboxMessage[] = []
+  for (const message of messages) {
+    const images: ResolvedImage[] = []
+    for (const url of message.images ?? []) {
+      const inline = parseImageDataUrl(url)
+      if (inline) {
+        images.push(inline)
+        continue
+      }
+      if (/^https:\/\//i.test(url)) {
+        if (!options.allowRemote) {
+          throw new Error('作品发网络图片没有开启：在抽屉「沙盒」底部打开「允许作品发网络图片」后再试')
+        }
+        const got = await (options.fetchImage ?? fetchRemoteImage)(url, REMOTE_IMAGE_MAX_BYTES)
+        if (got.bytes.length === 0) throw new Error('图片地址返回的是空内容')
+        if (got.bytes.length > REMOTE_IMAGE_MAX_BYTES) {
+          throw new Error(`网络图片太大了（上限约 ${REMOTE_IMAGE_MAX_BYTES / 1_000_000}MB）`)
+        }
+        const headerMime = (got.mime ?? '').toLowerCase()
+        const mime =
+          sniffImageMime(got.bytes) ??
+          (IMAGE_MIMES.includes(headerMime as SandboxImageMime) ? (headerMime as SandboxImageMime) : null)
+        if (!mime) throw new Error('这个地址返回的不是 jpeg / png / webp 图片')
+        images.push({ mime, data: bytesToBase64(got.bytes) })
+        continue
+      }
+      throw new Error('图片只能是 data:image/(jpeg|png|webp);base64 或 https 地址')
+    }
+    out.push(images.length ? { role: message.role, content: message.content, images } : { role: message.role, content: message.content })
+  }
+  return out
+}
+
+/** 解析好的消息 → 协议层的 WireMessage（图片走已有 images 字段，三家协议在 protocol.ts 各转各的） */
+export function toSandboxWire(messages: ResolvedSandboxMessage[]): WireTurn[] {
+  return messages
+    .filter((m) => m.content.trim().length > 0 || Boolean(m.images?.length))
+    .map((m) => ({ role: m.role, content: m.content, images: m.images }))
 }
 
 /** 拼一个只属于这次玩具调用的配置：除地址/Key/模型外，一律不继承聊天设置 */
@@ -105,9 +232,7 @@ export async function* runSandboxAi(
   request: SandboxAiRequest,
   signal: AbortSignal
 ): AsyncGenerator<string> {
-  const history: WireTurn[] = request.messages
-    .filter((m) => m.content.trim().length > 0)
-    .map((m) => ({ role: m.role, content: m.content }))
+  const history = toSandboxWire(request.messages)
   if (history.length === 0) throw new Error('没有可发送的内容')
   for await (const delta of streamChat(history, sandboxChatConfig(target, request), signal)) {
     if (delta.content) yield delta.content

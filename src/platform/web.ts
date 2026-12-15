@@ -1,4 +1,4 @@
-import { readResponseStream, type HttpRequest, type HttpResponse, type Platform } from './types'
+import { readResponseStream, type BinaryResponse, type HttpRequest, type HttpResponse, type Platform } from './types'
 
 export const webPlatform: Platform = {
   kind: 'web',
@@ -25,6 +25,42 @@ export const webPlatform: Platform = {
       body: req.body,
     })
     return { status: res.status, text: await res.text() }
+  },
+
+  async fetchBinary(url: string, maxBytes: number, signal?: AbortSignal): Promise<BinaryResponse> {
+    const res = await fetch(url, { method: 'GET', credentials: 'omit', redirect: 'follow', signal })
+    const contentType = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+    const declared = Number(res.headers.get('content-length') ?? '')
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error(`文件超过大小上限（${Math.round(maxBytes / 1024)} KB）`)
+    }
+    if (!res.body) {
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      if (bytes.length > maxBytes) throw new Error(`文件超过大小上限（${Math.round(maxBytes / 1024)} KB）`)
+      return { status: res.status, contentType, bytes }
+    }
+    const reader = res.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value) continue
+        total += value.length
+        if (total > maxBytes) throw new Error(`文件超过大小上限（${Math.round(maxBytes / 1024)} KB）`)
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const bytes = new Uint8Array(total)
+    let at = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, at)
+      at += chunk.length
+    }
+    return { status: res.status, contentType, bytes }
   },
 
   async openLink(url: string) {

@@ -288,7 +288,12 @@ interface AppState {
    * 历史用会话自己的 wireHistory 构建，作品给的内容接在末尾；回答写回会话，成为记录的一部分。
    */
   sendSandbox: (
-    messages: { role: 'user' | 'assistant' | 'system'; content: string }[],
+    messages: {
+      role: 'user' | 'assistant' | 'system'
+      content: string
+      /** 已解析好的图片（作品图会落成这一轮的附件，进会话记录） */
+      images?: Array<{ mime: string; data: string }>
+    }[],
     origin: { sessionId: string; projectId: string; projectName?: string },
     opts?: {
       system?: string
@@ -1369,10 +1374,26 @@ export const useApp = create<AppState>()((set, get) => {
 
       // 只发作品自己给的：它说棋盘是什么，就问棋盘
       const fresh = messages
-        .filter((m) => m.role !== 'system' && m.content.trim())
-        .map((m) => ({ role: m.role, content: m.content }))
+        .filter((m) => m.role !== 'system' && (m.content.trim() || m.images?.length))
+        .map((m) => (m.images?.length ? { role: m.role, content: m.content, images: m.images } : { role: m.role, content: m.content }))
       if (fresh.length === 0) throw new Error('没有可发送的内容')
       const question = [...fresh].reverse().find((m) => m.role === 'user')?.content ?? ''
+      /*
+       * 作品跟着来的图片落进这一轮的附件里，不单独开一套记法：
+       * 聊天记录里能看到、下一轮历史走 wireHistory 照常带上（按图片保留轮数自动过期）。
+       * 用户明确要「落进记录」——这条玩法本来就贵，不差这几张图。
+       */
+      const pictures = fresh.flatMap((m) => (m.role === 'user' && m.images?.length ? m.images : []))
+      const attachments: Attachment[] | undefined = pictures.length
+        ? pictures.map((img, index) => ({
+            id: newId(),
+            kind: 'image' as const,
+            name: `作品附图 ${index + 1}`,
+            mime: img.mime,
+            size: Math.floor((img.data.length * 3) / 4),
+            dataUrl: `data:${img.mime};base64,${img.data}`,
+          }))
+        : undefined
 
       /*
        * 不打断：这条会话正在生成时，等它说完再轮到自己。
@@ -1393,7 +1414,7 @@ export const useApp = create<AppState>()((set, get) => {
         createdAt: Date.now(),
         variants: [
           {
-            user: { content: question },
+            user: attachments ? { content: question, attachments } : { content: question },
             origin: { kind: 'sandbox', projectId: origin.projectId, projectName: origin.projectName },
           },
         ],

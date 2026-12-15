@@ -1,7 +1,7 @@
 import { CapacitorHttp } from '@capacitor/core'
 import { Browser } from '@capacitor/browser'
 import { StreamHttp } from 'capacitor-stream-http'
-import { readResponseStream, type HttpRequest, type HttpResponse, type Platform } from './types'
+import { readResponseStream, type BinaryResponse, type HttpRequest, type HttpResponse, type Platform } from './types'
 
 interface StreamEvent {
   id: string
@@ -102,6 +102,34 @@ export const nativePlatform: Platform = {
     })
     const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data)
     return { status: res.status, text }
+  },
+
+  async fetchBinary(url: string, maxBytes: number, signal?: AbortSignal): Promise<BinaryResponse> {
+    if (signal?.aborted) throw new Error('已取消')
+    const res = await CapacitorHttp.request({
+      url,
+      method: 'GET',
+      headers: { Accept: '*/*' },
+      responseType: 'arraybuffer',
+    })
+    let bytes: Uint8Array
+    const data = res.data as unknown
+    if (data instanceof ArrayBuffer) bytes = new Uint8Array(data)
+    else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    else if (typeof data === 'string') {
+      // 个别平台把 arraybuffer 以 base64 字符串回传
+      const binary = atob(data)
+      bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    } else if (data && typeof data === 'object' && Array.isArray((data as { data?: unknown }).data)) {
+      bytes = Uint8Array.from((data as { data: number[] }).data)
+    } else {
+      throw new Error('读取二进制响应失败')
+    }
+    if (bytes.length > maxBytes) throw new Error(`文件超过大小上限（${Math.round(maxBytes / 1024)} KB）`)
+    const headers = (res.headers ?? {}) as Record<string, string>
+    const type = headers['content-type'] ?? headers['Content-Type'] ?? ''
+    return { status: res.status, contentType: type.split(';')[0].trim().toLowerCase(), bytes }
   },
 
   async openLink(url: string) {
